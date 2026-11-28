@@ -4,9 +4,10 @@ use macroquad::prelude::*;
 
 use crate::core::api::{ApiBuildingKind, ApiCommand, ApiReply};
 use crate::core::building_generator::{
-    BuildingParameters, ColumnStyle, FacadeOpening, FootprintSection, FootprintShape, RoofType,
-    WindowMode, footprint_section_points, generate_building, load_generator_settings,
-    perimeter_edges, save_generated_building_asset, save_generator_settings,
+    BuildingParameters, ColumnStyle, FacadeOpening, FootprintSection, FootprintShape,
+    PerimeterEdge, RoofType, WindowMode, footprint_section_points, generate_building,
+    load_generator_settings, perimeter_edges, regular_window_offsets,
+    save_generated_building_asset, save_generator_settings, validate_building_door_coverage,
 };
 use crate::core::object_assets::{
     BUILDING_PREVIEW_CELL_GUIDE_RADIUS, BUILDING_PREVIEW_CELL_RADIUS, EditableMesh,
@@ -87,6 +88,13 @@ enum OpeningTool {
     Door,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum BuildingGeneratorStep {
+    #[default]
+    Footprint,
+    Windows,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct BlueprintView {
     center: Vec2,
@@ -100,6 +108,17 @@ enum BlueprintDrag {
         start: [f32; 2],
         section_index: usize,
     },
+    PlaceAdjacent {
+        start: [f32; 2],
+        section_index: usize,
+        source: PerimeterEdge,
+        edge_index: usize,
+        base_width: f32,
+        base_depth: f32,
+        width_unit: f32,
+        depth_unit: f32,
+        resize_depth: bool,
+    },
     Move {
         section_index: usize,
         start: [f32; 2],
@@ -111,6 +130,9 @@ enum BlueprintDrag {
         width: f32,
         depth: f32,
         rotation_degrees: f32,
+        center: [f32; 2],
+        outward: [f32; 2],
+        resize_width: bool,
     },
     Rotate {
         section_index: usize,
@@ -331,6 +353,7 @@ pub struct CadSceneState {
     primitive_placement: Option<PrimitivePlacement>,
     building_generator_open: bool,
     building_parameters: Option<BuildingParameters>,
+    building_generator_step: BuildingGeneratorStep,
     building_selected_section: Option<usize>,
     building_pending_shape: Option<FootprintShape>,
     building_blueprint_drag: Option<BlueprintDrag>,
@@ -412,6 +435,7 @@ impl Default for CadSceneState {
             primitive_placement: None,
             building_generator_open: false,
             building_parameters: None,
+            building_generator_step: BuildingGeneratorStep::Footprint,
             building_selected_section: None,
             building_pending_shape: None,
             building_blueprint_drag: None,
@@ -2584,6 +2608,7 @@ fn open_building_generator(
             Some(load_generator_settings(mesh_path)?.unwrap_or_else(BuildingParameters::default));
     }
     state.building_selected_section = Some(0);
+    state.building_generator_step = BuildingGeneratorStep::Footprint;
     state.building_pending_shape = None;
     state.building_blueprint_drag = None;
     state.building_blueprint_view = None;

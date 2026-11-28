@@ -363,7 +363,10 @@ pub(super) fn draw_building_generator_panel(
         ctx.colors_rt.panel_border,
     );
     draw_text(
-        "Smart Building - Blueprint",
+        match state.building_generator_step {
+            BuildingGeneratorStep::Footprint => "Smart Building - Footprint / Doors (1 of 2)",
+            BuildingGeneratorStep::Windows => "Smart Building - Windows (2 of 2)",
+        },
         panel.x + 16.0,
         panel.y + 28.0,
         ctx.font_md,
@@ -457,6 +460,118 @@ fn blueprint_mapping(parameters: &BuildingParameters, canvas: Rect) -> Blueprint
     }
 }
 
+fn draw_meter_ruler(ctx: &FrameContext, canvas: Rect, pixels_per_meter: f32) {
+    let meters = 5;
+    let step = pixels_per_meter.min((canvas.w - 24.0).max(0.0) / meters as f32);
+    if step < 4.0 {
+        return;
+    }
+    let left = canvas.x + 12.0;
+    let baseline = canvas.y + 48.0;
+    draw_rectangle(
+        left - 5.0,
+        canvas.y + 28.0,
+        step * meters as f32 + 34.0,
+        34.0,
+        Color::from_rgba(15, 36, 50, 230),
+    );
+    draw_line(
+        left,
+        baseline,
+        left + step * meters as f32,
+        baseline,
+        2.0,
+        WHITE,
+    );
+    let label_stride = if step < 22.0 { meters } else { 1 };
+    for meter in 0..=meters {
+        let x = left + meter as f32 * step;
+        let is_labeled = meter % label_stride == 0 || meter == meters;
+        let tick_height = if is_labeled { 9.0 } else { 5.0 };
+        draw_line(x, baseline - tick_height, x, baseline + 2.0, 1.5, WHITE);
+        if is_labeled {
+            let label = if meter == 0 || meter == meters {
+                format!("{meter} m")
+            } else {
+                format!("{meter}")
+            };
+            let label_width = label.chars().count() as f32 * ctx.font_sm * 0.55;
+            let label_x = (x - label_width * 0.5)
+                .clamp(canvas.x + 2.0, canvas.x + canvas.w - label_width - 2.0);
+            draw_text(
+                &label,
+                label_x,
+                baseline + 15.0,
+                ctx.font_sm,
+                ctx.colors_rt.text_primary,
+            );
+        }
+    }
+}
+
+fn preview_window_openings(parameters: &BuildingParameters) -> Vec<FacadeOpening> {
+    let Ok(edges) = perimeter_edges(parameters) else {
+        return Vec::new();
+    };
+    match parameters.windows.mode {
+        WindowMode::None => Vec::new(),
+        WindowMode::Custom => parameters
+            .windows
+            .custom
+            .iter()
+            .copied()
+            .filter(|opening| {
+                edges.iter().any(|edge| {
+                    edge.section_index == opening.section_index
+                        && edge.edge_index == opening.edge_index
+                })
+            })
+            .collect(),
+        WindowMode::Regular => {
+            let mut openings = Vec::new();
+            let width = parameters.windows.width;
+            for edge in edges {
+                let offsets =
+                    regular_window_offsets(edge.length, width, parameters.windows.spacing);
+                for floor in 0..parameters.floors {
+                    for offset in offsets.iter().copied() {
+                        let candidate = FacadeOpening {
+                            section_index: edge.section_index,
+                            edge_index: edge.edge_index,
+                            floor,
+                            offset,
+                            width,
+                            height: parameters.windows.height,
+                            sill: parameters.windows.sill,
+                        };
+                        let bottom = floor as f32 * parameters.floor_height + candidate.sill;
+                        let top = bottom + candidate.height;
+                        let overlaps_door = parameters.doors.iter().any(|door| {
+                            if door.section_index != edge.section_index
+                                || door.edge_index != edge.edge_index
+                            {
+                                return false;
+                            }
+                            let door_bottom =
+                                door.floor as f32 * parameters.floor_height + door.sill;
+                            let door_top = door_bottom + door.height;
+                            door.floor == floor
+                                && door.offset < candidate.offset + candidate.width
+                                && candidate.offset < door.offset + door.width
+                                && door_bottom < top
+                                && bottom < door_top
+                        });
+                        if !overlaps_door {
+                            openings.push(candidate);
+                        }
+                    }
+                }
+            }
+            openings
+        }
+    }
+}
+
 fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneState) {
     let Some(parameters) = state.building_parameters.as_mut() else {
         return;
@@ -468,13 +583,19 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
         canvas.h,
         Color::from_rgba(15, 36, 50, 255),
     );
+    let drawing_area = Rect::new(
+        canvas.x + 4.0,
+        canvas.y + 62.0,
+        canvas.w - 8.0,
+        canvas.h - 94.0,
+    );
     let mapping = state
         .building_blueprint_view
         .map(|view| BlueprintMapping {
             center: view.center,
             scale: view.scale,
         })
-        .unwrap_or_else(|| blueprint_mapping(parameters, canvas));
+        .unwrap_or_else(|| blueprint_mapping(parameters, drawing_area));
     update_blueprint_drag(
         parameters,
         state.building_blueprint_drag,
@@ -507,6 +628,12 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
         y += grid_step;
     }
 
+    draw_meter_ruler(ctx, canvas, mapping.scale);
+    let window_markers = if state.building_generator_step == BuildingGeneratorStep::Windows {
+        preview_window_openings(parameters)
+    } else {
+        Vec::new()
+    };
     for (index, section) in parameters.sections.iter().enumerate() {
         let points = footprint_section_points(section)
             .into_iter()
@@ -545,10 +672,9 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
             .iter()
             .map(|opening| (opening, Color::from_rgba(255, 185, 80, 255)))
             .chain(
-                parameters
-                    .windows
-                    .custom
+                window_markers
                     .iter()
+                    .filter(|opening| opening.section_index == index)
                     .map(|opening| (opening, Color::from_rgba(110, 230, 245, 255))),
             );
         for (opening, color) in edge_records.filter(|(opening, _)| opening.section_index == index) {
@@ -559,7 +685,8 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
                 let edge_length = edge.0.distance(*edge.1);
                 if edge_length > 0.0 {
                     let direction = (*edge.1 - *edge.0) / edge_length;
-                    let start = *edge.0 + direction * opening.offset * mapping.scale;
+                    let offset = direction * opening.offset * mapping.scale;
+                    let start = *edge.0 + offset;
                     let end = start + direction * opening.width * mapping.scale;
                     draw_line(start.x, start.y, end.x, end.y, 6.0, color);
                 }
@@ -573,18 +700,10 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
             ctx.font_sm,
             WHITE,
         );
-        if state.building_selected_section == Some(index) {
-            let (resize, rotate) = blueprint_handles(section, mapping);
-            draw_line(
-                resize.x,
-                resize.y,
-                rotate.x,
-                rotate.y,
-                1.5,
-                Color::from_rgba(235, 190, 90, 255),
-            );
-            draw_rectangle(resize.x - 5.0, resize.y - 5.0, 10.0, 10.0, ORANGE);
-            draw_circle(rotate.x, rotate.y, 6.0, SKYBLUE);
+        if state.building_generator_step == BuildingGeneratorStep::Footprint
+            && state.building_selected_section == Some(index)
+        {
+            draw_rotation_arrow(blueprint_rotation_handle(section, mapping));
         }
     }
     draw_rectangle_lines(
@@ -597,12 +716,26 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
     );
     draw_text(
         match state.building_opening_tool {
-            OpeningTool::Window => "Click a perimeter edge to place a window",
-            OpeningTool::Door => "Click a perimeter edge to place a door",
-            OpeningTool::None if state.building_pending_shape.is_some() => {
+            OpeningTool::Window
+                if state.building_generator_step == BuildingGeneratorStep::Windows =>
+            {
+                "Click an exterior wall to place or remove a custom window"
+            }
+            OpeningTool::Door
+                if state.building_generator_step == BuildingGeneratorStep::Footprint =>
+            {
+                "Click an exterior wall to place or remove a door"
+            }
+            OpeningTool::None
+                if state.building_generator_step == BuildingGeneratorStep::Footprint
+                    && state.building_pending_shape.is_some() =>
+            {
                 "Drag to draw a new section"
             }
-            OpeningTool::None => "Drag sections to move; drag handles to resize / rotate",
+            _ if state.building_generator_step == BuildingGeneratorStep::Windows => {
+                "Footprint is locked; windows are shown in cyan"
+            }
+            _ => "Drag sections to move; drag edges to resize / use arrow to rotate",
         },
         canvas.x + 8.0,
         canvas.y + 18.0,
@@ -610,7 +743,7 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
         ctx.colors_rt.text_primary,
     );
     draw_text(
-        "Grid snap: 0.5 units. Join whole edges; overlaps are not allowed.",
+        "Grid snap: 0.5 m. Connected sections share a complete edge; overlaps are not allowed.",
         canvas.x + 8.0,
         canvas.y + canvas.h - 8.0,
         ctx.font_sm,
@@ -624,30 +757,59 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
 
     if canvas.contains(ctx.mouse) && is_mouse_button_pressed(MouseButton::Left) {
         let world_point = mapping.to_world(ctx.mouse);
-        if let Some(shape) = state.building_pending_shape {
+        if state.building_generator_step == BuildingGeneratorStep::Footprint
+            && let Some(shape) = state.building_pending_shape
+        {
             if parameters.sections.len() >= 32 {
                 state.error = Some("A building can have at most 32 sections".to_string());
             } else {
-                let center = snap_blueprint_point(world_point);
-                let (width, depth) = match shape {
-                    FootprintShape::Rectangle => (4.0, 4.0),
-                    FootprintShape::Triangle | FootprintShape::Hexagon => (6.0, 4.0),
-                };
-                parameters.sections.push(FootprintSection {
-                    shape,
-                    x: center[0],
-                    z: center[1],
-                    width,
-                    depth,
-                    ..FootprintSection::default()
-                });
-                let section_index = parameters.sections.len() - 1;
+                let source = nearest_blueprint_perimeter_edge(parameters, mapping, ctx.mouse, 14.0)
+                    .map(|(edge, _)| edge);
+                let section_index = parameters.sections.len();
+                if let Some(source) = source {
+                    match create_attached_section(shape, source) {
+                        Ok((section, edge_index, width_unit, depth_unit, resize_depth)) => {
+                            let base_width = section.width;
+                            let base_depth = section.depth;
+                            parameters.sections.push(section);
+                            state.building_blueprint_drag = Some(BlueprintDrag::PlaceAdjacent {
+                                start: world_point,
+                                section_index,
+                                source,
+                                edge_index,
+                                base_width,
+                                base_depth,
+                                width_unit,
+                                depth_unit,
+                                resize_depth,
+                            });
+                        }
+                        Err(error) => {
+                            state.error = Some(error);
+                            return;
+                        }
+                    }
+                } else {
+                    let center = snap_blueprint_point(world_point);
+                    let (width, depth) = match shape {
+                        FootprintShape::Rectangle => (4.0, 4.0),
+                        FootprintShape::Triangle | FootprintShape::Hexagon => (6.0, 4.0),
+                    };
+                    parameters.sections.push(FootprintSection {
+                        shape,
+                        x: center[0],
+                        z: center[1],
+                        width,
+                        depth,
+                        ..FootprintSection::default()
+                    });
+                    state.building_blueprint_drag = Some(BlueprintDrag::Place {
+                        shape,
+                        start: world_point,
+                        section_index,
+                    });
+                }
                 state.building_selected_section = Some(section_index);
-                state.building_blueprint_drag = Some(BlueprintDrag::Place {
-                    shape,
-                    start: world_point,
-                    section_index,
-                });
                 state.building_blueprint_view = Some(BlueprintView {
                     center: mapping.center,
                     scale: mapping.scale,
@@ -657,40 +819,78 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
                 state.building_notice = None;
                 state.error = None;
             }
-        } else if state.building_opening_tool != OpeningTool::None {
+        } else if (state.building_opening_tool == OpeningTool::Door
+            && state.building_generator_step == BuildingGeneratorStep::Footprint)
+            || (state.building_opening_tool == OpeningTool::Window
+                && state.building_generator_step == BuildingGeneratorStep::Windows)
+        {
             if let Some(edge) = nearest_blueprint_edge(parameters, mapping, ctx.mouse, 14.0) {
                 add_blueprint_opening(state, edge);
             }
-        } else {
+        } else if state.building_generator_step == BuildingGeneratorStep::Footprint {
             let selected = state
                 .building_selected_section
                 .filter(|&index| index < parameters.sections.len());
             if let Some(index) = selected {
                 let section = &parameters.sections[index];
-                let (resize, rotate) = blueprint_handles(section, mapping);
-                if ctx.mouse.distance(rotate) <= 12.0 {
-                    let center = mapping.to_screen([section.x, section.z]);
-                    let start_angle = (ctx.mouse.y - center.y).atan2(ctx.mouse.x - center.x);
-                    state.building_blueprint_drag = Some(BlueprintDrag::Rotate {
-                        section_index: index,
-                        start_angle,
-                        rotation_degrees: section.rotation_degrees,
-                    });
-                } else if ctx.mouse.distance(resize) <= 12.0 {
-                    state.building_blueprint_drag = Some(BlueprintDrag::Resize {
-                        section_index: index,
-                        start: world_point,
-                        width: section.width,
-                        depth: section.depth,
-                        rotation_degrees: section.rotation_degrees,
-                    });
+                let rotate = blueprint_rotation_handle(section, mapping);
+                if ctx.mouse.distance(rotate) <= 9.0 {
+                    begin_section_rotation(
+                        &mut state.building_selected_section,
+                        &mut state.building_blueprint_drag,
+                        &mut state.building_blueprint_view,
+                        index,
+                        section,
+                        mapping,
+                        ctx.mouse,
+                    );
                 }
-                if state.building_blueprint_drag.is_some() {
-                    state.building_blueprint_view = Some(BlueprintView {
-                        center: mapping.center,
-                        scale: mapping.scale,
-                    });
-                }
+            }
+            if state.building_blueprint_drag.is_none()
+                && let Some(index) =
+                    parameters
+                        .sections
+                        .iter()
+                        .enumerate()
+                        .find_map(|(index, section)| {
+                            (ctx.mouse
+                                .distance(blueprint_rotation_handle(section, mapping))
+                                <= 9.0)
+                                .then_some(index)
+                        })
+            {
+                begin_section_rotation(
+                    &mut state.building_selected_section,
+                    &mut state.building_blueprint_drag,
+                    &mut state.building_blueprint_view,
+                    index,
+                    &parameters.sections[index],
+                    mapping,
+                    ctx.mouse,
+                );
+            }
+            if state.building_blueprint_drag.is_none()
+                && let Some((index, outward)) = parameters
+                    .sections
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, section)| {
+                        nearest_section_edge(section, mapping, ctx.mouse, 12.0)
+                            .map(|(distance, _, outward)| (distance, index, outward))
+                    })
+                    .min_by(|left, right| left.0.total_cmp(&right.0))
+                    .map(|(_, index, outward)| (index, outward))
+            {
+                begin_section_resize(
+                    &mut state.building_selected_section,
+                    &mut state.building_blueprint_drag,
+                    &mut state.building_blueprint_view,
+                    index,
+                    &parameters.sections[index],
+                    outward,
+                    world_point,
+                    mapping,
+                );
             }
             if state.building_blueprint_drag.is_none()
                 && let Some(index) =
@@ -725,6 +925,61 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
     }
 }
 
+fn begin_section_rotation(
+    selected_section: &mut Option<usize>,
+    blueprint_drag: &mut Option<BlueprintDrag>,
+    blueprint_view: &mut Option<BlueprintView>,
+    section_index: usize,
+    section: &FootprintSection,
+    mapping: BlueprintMapping,
+    mouse: Vec2,
+) {
+    let center = mapping.to_screen([section.x, section.z]);
+    let start_angle = (mouse.y - center.y).atan2(mouse.x - center.x);
+    *selected_section = Some(section_index);
+    *blueprint_drag = Some(BlueprintDrag::Rotate {
+        section_index,
+        start_angle,
+        rotation_degrees: section.rotation_degrees,
+    });
+    *blueprint_view = Some(BlueprintView {
+        center: mapping.center,
+        scale: mapping.scale,
+    });
+}
+
+fn begin_section_resize(
+    selected_section: &mut Option<usize>,
+    blueprint_drag: &mut Option<BlueprintDrag>,
+    blueprint_view: &mut Option<BlueprintView>,
+    section_index: usize,
+    section: &FootprintSection,
+    outward: [f32; 2],
+    start: [f32; 2],
+    mapping: BlueprintMapping,
+) {
+    let radians = section.rotation_degrees.to_radians();
+    let local_outward = [
+        outward[0] * radians.cos() + outward[1] * radians.sin(),
+        -outward[0] * radians.sin() + outward[1] * radians.cos(),
+    ];
+    *selected_section = Some(section_index);
+    *blueprint_drag = Some(BlueprintDrag::Resize {
+        section_index,
+        start,
+        width: section.width,
+        depth: section.depth,
+        rotation_degrees: section.rotation_degrees,
+        center: [section.x, section.z],
+        outward,
+        resize_width: local_outward[0].abs() >= local_outward[1].abs(),
+    });
+    *blueprint_view = Some(BlueprintView {
+        center: mapping.center,
+        scale: mapping.scale,
+    });
+}
+
 fn snap_blueprint_point(point: [f32; 2]) -> [f32; 2] {
     [
         (point[0] * 2.0).round() * 0.5,
@@ -732,17 +987,128 @@ fn snap_blueprint_point(point: [f32; 2]) -> [f32; 2] {
     ]
 }
 
-fn blueprint_handles(section: &FootprintSection, mapping: BlueprintMapping) -> (Vec2, Vec2) {
+fn blueprint_rotation_handle(section: &FootprintSection, mapping: BlueprintMapping) -> Vec2 {
     let points = footprint_section_points(section);
-    let resize_local = points
+    let handle = points
         .iter()
         .copied()
         .max_by(|left, right| (left[0] - left[1]).total_cmp(&(right[0] - right[1])))
         .unwrap_or([section.x, section.z]);
-    let resize = mapping.to_screen(resize_local);
-    let center = mapping.to_screen([section.x, section.z]);
-    let direction = (resize - center).normalize_or_zero();
-    (resize, resize + direction * 24.0)
+    mapping.to_screen(handle)
+}
+
+fn draw_rotation_arrow(center: Vec2) {
+    let radius = 8.0;
+    let start_angle = -2.35_f32;
+    let end_angle = 1.65_f32;
+    let segments = 10;
+    let mut previous = center + vec2(start_angle.cos(), start_angle.sin()) * radius;
+    for step in 1..=segments {
+        let angle = start_angle + (end_angle - start_angle) * step as f32 / segments as f32;
+        let next = center + vec2(angle.cos(), angle.sin()) * radius;
+        draw_line(previous.x, previous.y, next.x, next.y, 2.0, SKYBLUE);
+        previous = next;
+    }
+    let tangent = vec2(-end_angle.sin(), end_angle.cos());
+    let back = previous - tangent * 5.0;
+    let side = vec2(-tangent.y, tangent.x) * 3.0;
+    draw_triangle(previous, back + side, back - side, SKYBLUE);
+}
+
+fn nearest_section_edge(
+    section: &FootprintSection,
+    mapping: BlueprintMapping,
+    point: Vec2,
+    tolerance: f32,
+) -> Option<(f32, usize, [f32; 2])> {
+    let points = footprint_section_points(section)
+        .into_iter()
+        .map(|point| mapping.to_screen(point))
+        .collect::<Vec<_>>();
+    (0..points.len())
+        .filter_map(|index| {
+            let start = points[index];
+            let end = points[(index + 1) % points.len()];
+            let (distance, _) = point_segment_distance(point, start, end);
+            let direction = (end - start).normalize_or_zero();
+            let outward = vec2(direction.y, -direction.x);
+            (distance <= tolerance).then_some((distance, index, [outward.x, outward.y]))
+        })
+        .min_by(|left, right| left.0.total_cmp(&right.0))
+        .map(|(distance, index, outward)| (distance, index, outward))
+}
+
+fn create_attached_section(
+    shape: FootprintShape,
+    source: PerimeterEdge,
+) -> Result<(FootprintSection, usize, f32, f32, bool), String> {
+    let (width, depth) = match shape {
+        FootprintShape::Rectangle => (4.0, 4.0),
+        FootprintShape::Triangle | FootprintShape::Hexagon => (6.0, 4.0),
+    };
+    let mut section = FootprintSection {
+        shape,
+        width,
+        depth,
+        ..FootprintSection::default()
+    };
+    let points = footprint_section_points(&section);
+    let edge_index = (0..points.len())
+        .min_by(|left, right| {
+            let left_len = Vec2::from_array(points[(left + 1) % points.len()])
+                .distance(Vec2::from_array(points[*left]));
+            let right_len = Vec2::from_array(points[(right + 1) % points.len()])
+                .distance(Vec2::from_array(points[*right]));
+            (left_len - source.length)
+                .abs()
+                .total_cmp(&(right_len - source.length).abs())
+        })
+        .ok_or_else(|| "Unable to find a matching edge for the new section".to_string())?;
+    let edge_start = Vec2::from_array(points[edge_index]);
+    let edge_end = Vec2::from_array(points[(edge_index + 1) % points.len()]);
+    let edge_length = edge_start.distance(edge_end);
+    if edge_length <= f32::EPSILON || source.length <= f32::EPSILON {
+        return Err("Cannot attach a section to a zero-length edge".to_string());
+    }
+    let scale = source.length / edge_length;
+    section.width *= scale;
+    section.depth *= scale;
+    if section.width > 100.0 || section.depth > 100.0 {
+        return Err("The attached edge is too long for the selected footprint shape".to_string());
+    }
+    let local_points = footprint_section_points(&section);
+    let local_start = Vec2::from_array(local_points[edge_index]);
+    let local_end = Vec2::from_array(local_points[(edge_index + 1) % local_points.len()]);
+    let local_direction = local_end - local_start;
+    let width_unit = local_direction.x / section.width;
+    let depth_unit = local_direction.y / section.depth;
+    let resize_depth = width_unit.abs() >= depth_unit.abs();
+    attach_section_edge(&mut section, source, edge_index);
+    Ok((section, edge_index, width_unit, depth_unit, resize_depth))
+}
+
+fn attach_section_edge(section: &mut FootprintSection, source: PerimeterEdge, edge_index: usize) {
+    let mut local_section = section.clone();
+    local_section.x = 0.0;
+    local_section.z = 0.0;
+    local_section.rotation_degrees = 0.0;
+    let local_points = footprint_section_points(&local_section);
+    let start = Vec2::from_array(local_points[edge_index]);
+    let end = Vec2::from_array(local_points[(edge_index + 1) % local_points.len()]);
+    let source_direction = Vec2::from_array(source.end) - Vec2::from_array(source.start);
+    let target_direction = -source_direction.normalize_or_zero();
+    let angle =
+        target_direction.y.atan2(target_direction.x) - (end.y - start.y).atan2(end.x - start.x);
+    let (sin, cos) = angle.sin_cos();
+    let midpoint = (start + end) * 0.5;
+    let rotated_midpoint = vec2(
+        midpoint.x * cos - midpoint.y * sin,
+        midpoint.x * sin + midpoint.y * cos,
+    );
+    let source_midpoint = (Vec2::from_array(source.start) + Vec2::from_array(source.end)) * 0.5;
+    section.rotation_degrees = angle.to_degrees().rem_euclid(360.0);
+    section.x = source_midpoint.x - rotated_midpoint.x;
+    section.z = source_midpoint.y - rotated_midpoint.y;
 }
 
 fn update_blueprint_drag(
@@ -788,6 +1154,55 @@ fn update_blueprint_drag(
                 section.depth = (depth * 2.0).round() * 0.5;
             }
         }
+        BlueprintDrag::PlaceAdjacent {
+            start,
+            section_index,
+            source,
+            edge_index,
+            base_width,
+            base_depth,
+            width_unit,
+            depth_unit,
+            resize_depth,
+        } => {
+            let section = &mut parameters.sections[section_index];
+            let source_start = Vec2::from_array(source.start);
+            let source_direction = Vec2::from_array(source.end) - source_start;
+            let direction = source_direction.normalize_or_zero();
+            let outward = vec2(direction.y, -direction.x);
+            let delta = vec2(current[0] - start[0], current[1] - start[1]);
+            let requested_depth = delta.dot(outward);
+            if resize_depth {
+                let min_depth = 2.0_f32.min(source.length / depth_unit.abs().max(0.001));
+                let max_depth = (source.length / depth_unit.abs().max(0.001)).min(100.0);
+                let depth = if requested_depth <= 0.5 {
+                    base_depth
+                } else {
+                    (requested_depth * 2.0).round() * 0.5
+                }
+                .clamp(min_depth, max_depth);
+                let remaining = (source.length.powi(2) - (depth_unit * depth).powi(2))
+                    .max(0.0)
+                    .sqrt();
+                section.depth = depth;
+                section.width = (remaining / width_unit.abs().max(0.001)).clamp(0.5, 100.0);
+            } else {
+                let min_width = 2.0_f32.min(source.length / width_unit.abs().max(0.001));
+                let max_width = (source.length / width_unit.abs().max(0.001)).min(100.0);
+                let width = if requested_depth <= 0.5 {
+                    base_width
+                } else {
+                    (requested_depth * 2.0).round() * 0.5
+                }
+                .clamp(min_width, max_width);
+                let remaining = (source.length.powi(2) - (width_unit * width).powi(2))
+                    .max(0.0)
+                    .sqrt();
+                section.width = width;
+                section.depth = (remaining / depth_unit.abs().max(0.001)).clamp(0.5, 100.0);
+            }
+            attach_section_edge(section, source, edge_index);
+        }
         BlueprintDrag::Move {
             section_index,
             start,
@@ -808,17 +1223,32 @@ fn update_blueprint_drag(
             width,
             depth,
             rotation_degrees,
+            center,
+            outward,
+            resize_width,
         } => {
             if let Some(section) = parameters.sections.get_mut(section_index) {
-                let radians = rotation_degrees.to_radians();
-                let dx = current[0] - start[0];
-                let dz = current[1] - start[1];
-                let local_x = dx * radians.cos() + dz * radians.sin();
-                let local_z = -dx * radians.sin() + dz * radians.cos();
-                section.width = (width + local_x * 2.0).clamp(2.0, 20.0);
-                section.depth = (depth - local_z * 2.0).clamp(2.0, 20.0);
-                section.width = (section.width * 2.0).round() * 0.5;
-                section.depth = (section.depth * 2.0).round() * 0.5;
+                let outward = Vec2::from_array(outward);
+                let delta = Vec2::new(current[0] - start[0], current[1] - start[1]).dot(outward);
+                if resize_width {
+                    section.width = ((width + delta) * 2.0)
+                        .round()
+                        .mul_add(0.5, 0.0)
+                        .clamp(2.0, 20.0);
+                } else {
+                    section.depth = ((depth + delta) * 2.0)
+                        .round()
+                        .mul_add(0.5, 0.0)
+                        .clamp(2.0, 20.0);
+                }
+                let changed = if resize_width {
+                    section.width - width
+                } else {
+                    section.depth - depth
+                };
+                section.x = center[0] + outward.x * changed * 0.5;
+                section.z = center[1] + outward.y * changed * 0.5;
+                section.rotation_degrees = rotation_degrees;
             }
         }
         BlueprintDrag::Rotate {
@@ -845,28 +1275,35 @@ fn nearest_blueprint_edge(
     point: Vec2,
     tolerance: f32,
 ) -> Option<FacadeOpening> {
-    let perimeter = perimeter_edges(parameters).ok()?;
-    perimeter
+    let (edge, along) = nearest_blueprint_perimeter_edge(parameters, mapping, point, tolerance)?;
+    Some(FacadeOpening {
+        section_index: edge.section_index,
+        edge_index: edge.edge_index,
+        floor: 0,
+        offset: along * edge.length,
+        width: 1.0,
+        height: 1.2,
+        sill: 0.9,
+    })
+}
+
+fn nearest_blueprint_perimeter_edge(
+    parameters: &BuildingParameters,
+    mapping: BlueprintMapping,
+    point: Vec2,
+    tolerance: f32,
+) -> Option<(PerimeterEdge, f32)> {
+    perimeter_edges(parameters)
+        .ok()?
         .into_iter()
         .filter_map(|edge| {
             let start = mapping.to_screen(edge.start);
             let end = mapping.to_screen(edge.end);
             let (distance, along) = point_segment_distance(point, start, end);
-            (distance <= tolerance).then_some((
-                distance,
-                FacadeOpening {
-                    section_index: edge.section_index,
-                    edge_index: edge.edge_index,
-                    floor: 0,
-                    offset: along * edge.length,
-                    width: 1.0,
-                    height: 1.2,
-                    sill: 0.9,
-                },
-            ))
+            (distance <= tolerance).then_some((distance, along, edge))
         })
         .min_by(|left, right| left.0.total_cmp(&right.0))
-        .map(|(_, opening)| opening)
+        .map(|(_, along, edge)| (edge, along))
 }
 
 fn point_segment_distance(point: Vec2, start: Vec2, end: Vec2) -> (f32, f32) {
@@ -945,6 +1382,9 @@ fn add_blueprint_opening(state: &mut CadSceneState, mut opening: FacadeOpening) 
 }
 
 pub(super) fn handle_building_generator_keys(state: &mut CadSceneState) {
+    if state.building_generator_step != BuildingGeneratorStep::Footprint {
+        return;
+    }
     let Some(parameters) = state.building_parameters.as_mut() else {
         return;
     };
@@ -1035,6 +1475,68 @@ fn remove_blueprint_section(parameters: &mut BuildingParameters, index: usize) {
     }
 }
 
+fn advance_to_windows_step(state: &mut CadSceneState) -> Result<(), String> {
+    let mode = {
+        let parameters = state
+            .building_parameters
+            .as_ref()
+            .ok_or_else(|| "Building generator settings are unavailable".to_string())?;
+        validate_building_door_coverage(parameters)?;
+        parameters.windows.mode
+    };
+    state.building_generator_step = BuildingGeneratorStep::Windows;
+    state.building_pending_shape = None;
+    state.building_opening_tool = if mode == WindowMode::Custom {
+        OpeningTool::Window
+    } else {
+        OpeningTool::None
+    };
+    state.building_blueprint_drag = None;
+    state.building_blueprint_view = None;
+    Ok(())
+}
+
+fn return_to_footprint_step(
+    step: &mut BuildingGeneratorStep,
+    opening_tool: &mut OpeningTool,
+    pending_shape: &mut Option<FootprintShape>,
+    drag: &mut Option<BlueprintDrag>,
+    view: &mut Option<BlueprintView>,
+    asset_name_focused: &mut bool,
+    asset_name_selected: &mut bool,
+) {
+    *step = BuildingGeneratorStep::Footprint;
+    *opening_tool = OpeningTool::None;
+    *pending_shape = None;
+    *drag = None;
+    *view = None;
+    *asset_name_focused = false;
+    *asset_name_selected = false;
+}
+
+fn button_grid_rect(
+    controls: Rect,
+    y: f32,
+    index: usize,
+    columns: usize,
+    gap: f32,
+    button_height: f32,
+) -> Rect {
+    let columns = columns.max(1);
+    let button_width = (controls.w - gap * (columns - 1) as f32) / columns as f32;
+    Rect::new(
+        controls.x + (index % columns) as f32 * (button_width + gap),
+        y + (index / columns) as f32 * (button_height + gap),
+        button_width,
+        button_height,
+    )
+}
+
+fn button_grid_height(count: usize, columns: usize, button_height: f32, gap: f32) -> f32 {
+    let rows = count.div_ceil(columns.max(1));
+    rows as f32 * button_height + rows.saturating_sub(1) as f32 * gap
+}
+
 fn draw_building_controls(
     ctx: &FrameContext,
     controls: Rect,
@@ -1047,155 +1549,228 @@ fn draw_building_controls(
     let gap = 4.0;
     let button_height = 28.0;
     let small_width = ((controls.w - 2.0 * gap) / 3.0).max(42.0);
+    let four_action_columns = if controls.w >= 240.0 { 4 } else { 2 };
     let mut y = controls.y + 2.0;
-    draw_text(
-        "Select shape, then drag to draw",
-        controls.x,
-        y + 16.0,
-        ctx.font_sm,
-        WHITE,
-    );
-    y += 22.0;
-    for (index, (label, shape)) in [
-        ("Rect", FootprintShape::Rectangle),
-        ("Triangle", FootprintShape::Triangle),
-        ("Hexagon", FootprintShape::Hexagon),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let rect = Rect::new(
-            controls.x + index as f32 * (small_width + gap),
-            y,
-            small_width,
-            button_height,
-        );
-        if button(ctx, rect, label) {
-            state.building_pending_shape = Some(shape);
-            state.building_opening_tool = OpeningTool::None;
-            state.building_notice = None;
-        }
-    }
-
-    y += button_height + 6.0;
-
-    let selected = state
-        .building_selected_section
-        .filter(|&index| index < parameters.sections.len());
-    if let Some(index) = selected {
+    let footprint_step = state.building_generator_step == BuildingGeneratorStep::Footprint;
+    if footprint_step {
         draw_text(
-            &format!("Section {}: drag to move", index + 1),
+            "Select shape, then drag to draw",
             controls.x,
             y + 16.0,
             ctx.font_sm,
             WHITE,
         );
-        draw_text(
-            "Resize: orange handle | Rotate: blue handle",
-            controls.x,
-            y + 34.0,
-            ctx.font_sm,
-            ctx.colors_rt.text_secondary,
-        );
-        draw_text(
-            "Arrows move | Shift+arrows resize",
-            controls.x,
-            y + 51.0,
-            ctx.font_sm,
-            ctx.colors_rt.text_secondary,
-        );
-        draw_text(
-            "Ctrl+Left/Right rotate | Delete remove",
-            controls.x,
-            y + 68.0,
-            ctx.font_sm,
-            ctx.colors_rt.text_secondary,
-        );
-        y += 78.0;
-    }
-
-    draw_text(
-        "Building height and structure",
-        controls.x,
-        y + 16.0,
-        ctx.font_sm,
-        WHITE,
-    );
-    y += 20.0;
-    for (index, (label, delta)) in [
-        ("Floor -", -1.0),
-        ("Floor +", 1.0),
-        ("Height -", -0.25),
-        ("Height +", 0.25),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if button(
-            ctx,
-            Rect::new(
+        y += 22.0;
+        for (index, (label, shape)) in [
+            ("Rect", FootprintShape::Rectangle),
+            ("Triangle", FootprintShape::Triangle),
+            ("Hexagon", FootprintShape::Hexagon),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rect = Rect::new(
                 controls.x + index as f32 * (small_width + gap),
                 y,
                 small_width,
                 button_height,
-            ),
-            label,
-        ) {
-            if index < 2 {
-                parameters.floors = if delta < 0.0 {
-                    parameters.floors.saturating_sub(1).max(1)
-                } else {
-                    parameters.floors.saturating_add(1).min(16)
-                };
-                state.building_selected_floor =
-                    state.building_selected_floor.min(parameters.floors - 1);
-            } else {
-                parameters.floor_height = (parameters.floor_height + delta).clamp(1.0, 20.0);
+            );
+            if button(ctx, rect, label) {
+                state.building_pending_shape = Some(shape);
+                state.building_opening_tool = OpeningTool::None;
+                state.building_notice = None;
             }
         }
-    }
-    y += button_height + 4.0;
-    let total_height = parameters.floors as f32 * parameters.floor_height;
-    draw_text(
-        &format!(
-            "{} floors x {:.2} = {:.2} total units",
-            parameters.floors, parameters.floor_height, total_height
-        ),
-        controls.x,
-        y + 14.0,
-        ctx.font_sm,
-        ctx.colors_rt.text_secondary,
-    );
-    y += 20.0;
-    if button(
-        ctx,
-        Rect::new(controls.x, y, controls.w * 0.48, button_height),
-        &format!("Columns: {:?}", parameters.columns),
-    ) {
-        parameters.columns = match parameters.columns {
-            ColumnStyle::None => ColumnStyle::Square,
-            ColumnStyle::Square => ColumnStyle::Round,
-            ColumnStyle::Round => ColumnStyle::None,
-        };
-    }
-    if button(
-        ctx,
-        Rect::new(
-            controls.x + controls.w * 0.52,
-            y,
-            controls.w * 0.48,
-            button_height,
-        ),
-        &format!("Roof: {:?}", parameters.roof),
-    ) {
-        parameters.roof = match parameters.roof {
-            RoofType::Flat => RoofType::Gable,
-            RoofType::Gable => RoofType::Hip,
-            RoofType::Hip => RoofType::Flat,
-        };
-    }
-    y += button_height + 6.0;
 
+        y += button_height + 6.0;
+
+        let selected = state
+            .building_selected_section
+            .filter(|&index| index < parameters.sections.len());
+        if let Some(index) = selected {
+            draw_text(
+                &format!("Section {}: drag to move", index + 1),
+                controls.x,
+                y + 16.0,
+                ctx.font_sm,
+                WHITE,
+            );
+            draw_text(
+                "Resize: drag any edge | Rotate: arrow handle",
+                controls.x,
+                y + 34.0,
+                ctx.font_sm,
+                ctx.colors_rt.text_secondary,
+            );
+            draw_text(
+                "Arrows move | Shift+arrows resize",
+                controls.x,
+                y + 51.0,
+                ctx.font_sm,
+                ctx.colors_rt.text_secondary,
+            );
+            draw_text(
+                "Ctrl+Left/Right rotate | Delete remove",
+                controls.x,
+                y + 68.0,
+                ctx.font_sm,
+                ctx.colors_rt.text_secondary,
+            );
+            y += 78.0;
+        }
+
+        draw_text(
+            "Building height and structure",
+            controls.x,
+            y + 16.0,
+            ctx.font_sm,
+            WHITE,
+        );
+        y += 20.0;
+        for (index, (label, delta)) in [
+            ("Floor -", -1.0),
+            ("Floor +", 1.0),
+            ("H (m) -", -0.25),
+            ("H (m) +", 0.25),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if button(
+                ctx,
+                button_grid_rect(controls, y, index, four_action_columns, gap, button_height),
+                label,
+            ) {
+                if index < 2 {
+                    parameters.floors = if delta < 0.0 {
+                        parameters.floors.saturating_sub(1).max(1)
+                    } else {
+                        parameters.floors.saturating_add(1).min(16)
+                    };
+                    state.building_selected_floor =
+                        state.building_selected_floor.min(parameters.floors - 1);
+                } else {
+                    parameters.floor_height = (parameters.floor_height + delta).clamp(1.0, 20.0);
+                }
+            }
+        }
+        y += button_grid_height(4, four_action_columns, button_height, gap) + 4.0;
+        let total_height = parameters.floors as f32 * parameters.floor_height;
+        draw_text(
+            &format!(
+                "{} floors x {:.2} m = {:.2} m total",
+                parameters.floors, parameters.floor_height, total_height
+            ),
+            controls.x,
+            y + 14.0,
+            ctx.font_sm,
+            ctx.colors_rt.text_secondary,
+        );
+        y += 20.0;
+        if button(
+            ctx,
+            Rect::new(controls.x, y, controls.w * 0.48, button_height),
+            &format!("Columns: {:?}", parameters.columns),
+        ) {
+            parameters.columns = match parameters.columns {
+                ColumnStyle::None => ColumnStyle::Square,
+                ColumnStyle::Square => ColumnStyle::Round,
+                ColumnStyle::Round => ColumnStyle::None,
+            };
+        }
+        if button(
+            ctx,
+            Rect::new(
+                controls.x + controls.w * 0.52,
+                y,
+                controls.w * 0.48,
+                button_height,
+            ),
+            &format!("Roof: {:?}", parameters.roof),
+        ) {
+            parameters.roof = match parameters.roof {
+                RoofType::Flat => RoofType::Gable,
+                RoofType::Gable => RoofType::Hip,
+                RoofType::Hip => RoofType::Flat,
+            };
+        }
+        y += button_height + 6.0;
+
+        if button(
+            ctx,
+            Rect::new(controls.x, y, controls.w * 0.58, button_height),
+            if state.building_opening_tool == OpeningTool::Door {
+                "Cancel door placement"
+            } else {
+                "Place doors on blueprint"
+            },
+        ) {
+            state.building_opening_tool = if state.building_opening_tool == OpeningTool::Door {
+                OpeningTool::None
+            } else {
+                OpeningTool::Door
+            };
+            state.building_pending_shape = None;
+        }
+        y += button_height + 4.0;
+        let door_covered = match perimeter_edges(parameters) {
+            Ok(edges) => (0..parameters.sections.len())
+                .filter(|section_index| {
+                    parameters.doors.iter().any(|door| {
+                        door.section_index == *section_index
+                            && door.floor == 0
+                            && edges.iter().any(|edge| {
+                                edge.section_index == door.section_index
+                                    && edge.edge_index == door.edge_index
+                            })
+                    })
+                })
+                .count(),
+            Err(error) => {
+                state.error = Some(error);
+                0
+            }
+        };
+        draw_text(
+            &format!(
+                "Doors: {door_covered}/{} sections",
+                parameters.sections.len()
+            ),
+            controls.x,
+            y + 14.0,
+            ctx.font_sm,
+            ctx.colors_rt.text_secondary,
+        );
+        y += 20.0;
+        if button(
+            ctx,
+            Rect::new(controls.x, y, controls.w, 34.0),
+            "Next: Configure Windows",
+        ) {
+            match advance_to_windows_step(state) {
+                Ok(()) => state.error = None,
+                Err(error) => state.error = Some(error),
+            }
+        }
+        return;
+    }
+
+    if button(
+        ctx,
+        Rect::new(controls.x, y, controls.w * 0.32, button_height),
+        "Back",
+    ) {
+        return_to_footprint_step(
+            &mut state.building_generator_step,
+            &mut state.building_opening_tool,
+            &mut state.building_pending_shape,
+            &mut state.building_blueprint_drag,
+            &mut state.building_blueprint_view,
+            &mut state.building_asset_name_focused,
+            &mut state.building_asset_name_selected,
+        );
+    }
+    y += button_height + 5.0;
     draw_text("Windows", controls.x, y + 16.0, ctx.font_sm, WHITE);
     y += 20.0;
     for (index, (label, mode)) in [
@@ -1226,7 +1801,6 @@ fn draw_building_controls(
         }
     }
     y += button_height + 4.0;
-    let window_width = ((controls.w - 3.0 * gap) / 4.0).max(42.0);
     for (index, (label, delta)) in [
         ("Gap -", -0.5),
         ("Gap +", 0.5),
@@ -1238,27 +1812,20 @@ fn draw_building_controls(
     {
         if button(
             ctx,
-            Rect::new(
-                controls.x + index as f32 * (window_width + gap),
-                y,
-                window_width,
-                button_height,
-            ),
+            button_grid_rect(controls, y, index, four_action_columns, gap, button_height),
             label,
         ) {
             if index < 2 {
                 parameters.windows.spacing = (parameters.windows.spacing + delta).clamp(1.0, 10.0);
             } else {
                 parameters.windows.width = (parameters.windows.width + delta).clamp(0.25, 4.0);
-                parameters.windows.spacing =
-                    parameters.windows.spacing.max(parameters.windows.width);
             }
         }
     }
-    y += button_height + 4.0;
+    y += button_grid_height(4, four_action_columns, button_height, gap) + 4.0;
     draw_text(
         &format!(
-            "Spacing {:.1} | Window {:.1} x {:.1} | sill {:.1}",
+            "Gap {:.1} m | Window {:.1} x {:.1} m | sill {:.1} m",
             parameters.windows.spacing,
             parameters.windows.width,
             parameters.windows.height,
@@ -1271,22 +1838,17 @@ fn draw_building_controls(
     );
     y += 18.0;
     for (index, (label, delta)) in [
-        ("Window height -", -0.2),
-        ("Window height +", 0.2),
-        ("Sill -", -0.2),
-        ("Sill +", 0.2),
+        ("H (m) -", -0.2),
+        ("H (m) +", 0.2),
+        ("Sill (m) -", -0.2),
+        ("Sill (m) +", 0.2),
     ]
     .into_iter()
     .enumerate()
     {
         if button(
             ctx,
-            Rect::new(
-                controls.x + index as f32 * (window_width + gap),
-                y,
-                window_width,
-                button_height,
-            ),
+            button_grid_rect(controls, y, index, four_action_columns, gap, button_height),
             label,
         ) {
             if index < 2 {
@@ -1296,7 +1858,7 @@ fn draw_building_controls(
             }
         }
     }
-    y += button_height + 4.0;
+    y += button_grid_height(4, four_action_columns, button_height, gap) + 4.0;
     let floor_label = format!("Window floor: {}", state.building_selected_floor + 1);
     if button(
         ctx,
@@ -1306,29 +1868,9 @@ fn draw_building_controls(
         state.building_selected_floor =
             (state.building_selected_floor + 1) % parameters.floors.max(1);
     }
-    if button(
-        ctx,
-        Rect::new(
-            controls.x + controls.w * 0.46,
-            y,
-            controls.w * 0.54,
-            button_height,
-        ),
-        if state.building_opening_tool == OpeningTool::Door {
-            "Cancel door placement"
-        } else {
-            "Place doors on blueprint"
-        },
-    ) {
-        state.building_opening_tool = if state.building_opening_tool == OpeningTool::Door {
-            OpeningTool::None
-        } else {
-            OpeningTool::Door
-        };
-    }
     y += button_height + 6.0;
     draw_text(
-        "Click custom-window or door mode, then click a perimeter wall.",
+        "Custom: click cyan blueprint edges to add or remove a window.",
         controls.x,
         y + 14.0,
         ctx.font_sm,
@@ -1465,6 +2007,10 @@ mod tests {
         assert_eq!(window.width, 1.5);
         assert_eq!(window.height, 1.4);
         assert_eq!(window.sill, 0.8);
+        assert_eq!(
+            preview_window_openings(state.building_parameters.as_ref().unwrap()),
+            vec![window]
+        );
     }
 
     #[test]
@@ -1481,6 +2027,43 @@ mod tests {
             point_segment_distance(vec2(5.0, 2.0), vec2(0.0, 0.0), vec2(10.0, 0.0)),
             (2.0, 0.5)
         );
+    }
+
+    #[test]
+    fn every_footprint_edge_is_a_resize_target() {
+        let section = FootprintSection::default();
+        let mapping = BlueprintMapping {
+            center: Vec2::ZERO,
+            scale: 10.0,
+        };
+        for (edge_index, point) in [
+            vec2(0.0, -20.0),
+            vec2(20.0, 0.0),
+            vec2(0.0, 20.0),
+            vec2(-20.0, 0.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                nearest_section_edge(&section, mapping, point, 1.0).map(|(_, index, _)| index),
+                Some(edge_index)
+            );
+        }
+    }
+
+    #[test]
+    fn building_action_button_grids_stay_inside_controls() {
+        for width in [164.0, 480.0] {
+            let controls = Rect::new(100.0, 20.0, width, 400.0);
+            let columns = if width >= 240.0 { 4 } else { 2 };
+            for index in 0..4 {
+                let rect = button_grid_rect(controls, 0.0, index, columns, 4.0, 28.0);
+                assert!(rect.x >= controls.x);
+                assert!(rect.x + rect.w <= controls.x + controls.w + 0.001);
+            }
+            assert!(button_grid_height(4, columns, 28.0, 4.0) >= 28.0);
+        }
     }
 
     #[test]
@@ -1511,12 +2094,16 @@ mod tests {
                 width: 4.0,
                 depth: 4.0,
                 rotation_degrees: 0.0,
+                center: [1.0, -2.0],
+                outward: [1.0, 0.0],
+                resize_width: true,
             }),
             mapping,
             vec2(2.75, -1.25),
         );
-        assert_eq!(parameters.sections[0].width, 5.5);
-        assert_eq!(parameters.sections[0].depth, 2.5);
+        assert_eq!(parameters.sections[0].width, 5.0);
+        assert_eq!(parameters.sections[0].depth, 4.0);
+        assert_eq!(parameters.sections[0].x, 1.5);
 
         update_blueprint_drag(
             &mut parameters,
@@ -1526,7 +2113,7 @@ mod tests {
                 rotation_degrees: 0.0,
             }),
             mapping,
-            vec2(1.0, -1.0),
+            vec2(1.5, -1.0),
         );
         assert_eq!(parameters.sections[0].rotation_degrees, 90.0);
     }
@@ -1550,5 +2137,124 @@ mod tests {
         let section = &parameters.sections[0];
         assert_eq!([section.x, section.z], [0.0, 0.0]);
         assert_eq!([section.width, section.depth], [8.0, 4.0]);
+    }
+
+    #[test]
+    fn attached_sections_share_the_clicked_edge_and_resize_outward() {
+        let parameters = BuildingParameters::default();
+        let source = perimeter_edges(&parameters).unwrap()[0];
+        for (shape, expected_edges) in [
+            (FootprintShape::Rectangle, 6),
+            (FootprintShape::Triangle, 5),
+            (FootprintShape::Hexagon, 8),
+        ] {
+            let (section, edge_index, width_unit, depth_unit, resize_depth) =
+                create_attached_section(shape, source).unwrap();
+            let base_width = section.width;
+            let base_depth = section.depth;
+            let mut attached = parameters.clone();
+            attached.sections.push(section);
+            assert_eq!(perimeter_edges(&attached).unwrap().len(), expected_edges);
+
+            let start = [
+                (source.start[0] + source.end[0]) * 0.5,
+                (source.start[1] + source.end[1]) * 0.5,
+            ];
+            let direction =
+                (Vec2::from_array(source.end) - Vec2::from_array(source.start)).normalize_or_zero();
+            let outward = vec2(direction.y, -direction.x);
+            update_blueprint_drag(
+                &mut attached,
+                Some(BlueprintDrag::PlaceAdjacent {
+                    start,
+                    section_index: 1,
+                    source,
+                    edge_index,
+                    base_width,
+                    base_depth,
+                    width_unit,
+                    depth_unit,
+                    resize_depth,
+                }),
+                BlueprintMapping {
+                    center: Vec2::ZERO,
+                    scale: 1.0,
+                },
+                vec2(start[0], start[1]) + outward * 5.0,
+            );
+            assert_eq!(perimeter_edges(&attached).unwrap().len(), expected_edges);
+        }
+    }
+
+    #[test]
+    fn next_requires_doors_and_back_returns_to_footprint_editing() {
+        let mut state = CadSceneState {
+            building_parameters: Some(BuildingParameters::default()),
+            ..CadSceneState::default()
+        };
+        assert!(advance_to_windows_step(&mut state).is_err());
+        assert_eq!(
+            state.building_generator_step,
+            BuildingGeneratorStep::Footprint
+        );
+
+        state
+            .building_parameters
+            .as_mut()
+            .unwrap()
+            .doors
+            .push(FacadeOpening {
+                section_index: 0,
+                edge_index: 0,
+                floor: 0,
+                offset: 1.0,
+                width: 1.0,
+                height: 2.2,
+                sill: 0.0,
+            });
+        advance_to_windows_step(&mut state).unwrap();
+        assert_eq!(
+            state.building_generator_step,
+            BuildingGeneratorStep::Windows
+        );
+        return_to_footprint_step(
+            &mut state.building_generator_step,
+            &mut state.building_opening_tool,
+            &mut state.building_pending_shape,
+            &mut state.building_blueprint_drag,
+            &mut state.building_blueprint_view,
+            &mut state.building_asset_name_focused,
+            &mut state.building_asset_name_selected,
+        );
+        assert_eq!(
+            state.building_generator_step,
+            BuildingGeneratorStep::Footprint
+        );
+    }
+
+    #[test]
+    fn window_step_preview_shows_spaced_windows_and_hides_door_overlaps() {
+        let mut parameters = BuildingParameters::default();
+        parameters.doors.push(FacadeOpening {
+            section_index: 0,
+            edge_index: 0,
+            floor: 0,
+            offset: 0.25,
+            width: 1.0,
+            height: 2.2,
+            sill: 0.0,
+        });
+        let windows = preview_window_openings(&parameters);
+        assert_eq!(windows.len(), 4);
+        assert!(
+            windows
+                .iter()
+                .all(|window| window.section_index == 0 && window.floor == 0)
+        );
+        assert!(
+            windows
+                .iter()
+                .any(|window| window.edge_index == 0 && window.offset > 1.0)
+        );
     }
 }

@@ -104,7 +104,7 @@ impl Default for WindowSettings {
     fn default() -> Self {
         Self {
             mode: WindowMode::Regular,
-            spacing: 2.5,
+            spacing: 1.0,
             width: 1.0,
             height: 1.2,
             sill: 0.9,
@@ -236,6 +236,17 @@ impl MeshBuilder {
 }
 
 pub fn validate_building_parameters(parameters: &BuildingParameters) -> Result<(), String> {
+    validate_building_parameters_internal(parameters, true)
+}
+
+fn validate_building_draft_parameters(parameters: &BuildingParameters) -> Result<(), String> {
+    validate_building_parameters_internal(parameters, false)
+}
+
+fn validate_building_parameters_internal(
+    parameters: &BuildingParameters,
+    require_door_per_section: bool,
+) -> Result<(), String> {
     if parameters.sections.is_empty() || parameters.sections.len() > MAX_SECTIONS {
         return Err(format!(
             "A building needs between 1 and {MAX_SECTIONS} footprint sections"
@@ -272,25 +283,26 @@ pub fn validate_building_parameters(parameters: &BuildingParameters) -> Result<(
         return Err("Window sill height must be finite and non-negative".to_string());
     }
     if parameters.windows.mode != WindowMode::None
-        && (parameters.windows.width > parameters.windows.spacing
-            || parameters.windows.sill + parameters.windows.height > parameters.floor_height)
+        && parameters.windows.sill + parameters.windows.height > parameters.floor_height
     {
         return Err("Window dimensions do not fit within the selected floor".to_string());
     }
 
     let edges = perimeter_edges(parameters)?;
+    if require_door_per_section {
+        validate_door_coverage(parameters, &edges)?;
+    }
     let regular_window_count = if parameters.windows.mode == WindowMode::Regular {
         edges
             .iter()
             .map(|edge| {
-                if edge.length < parameters.windows.width {
-                    0
-                } else {
-                    (((edge.length - parameters.windows.width) / parameters.windows.spacing).floor()
-                        as usize
-                        + 1)
-                        * parameters.floors as usize
-                }
+                regular_window_offsets(
+                    edge.length,
+                    parameters.windows.width,
+                    parameters.windows.spacing,
+                )
+                .len()
+                    * parameters.floors as usize
             })
             .sum::<usize>()
     } else {
@@ -357,6 +369,32 @@ pub fn validate_building_parameters(parameters: &BuildingParameters) -> Result<(
     Ok(())
 }
 
+pub fn validate_building_door_coverage(parameters: &BuildingParameters) -> Result<(), String> {
+    let edges = perimeter_edges(parameters)?;
+    validate_door_coverage(parameters, &edges)
+}
+
+fn validate_door_coverage(
+    parameters: &BuildingParameters,
+    edges: &[PerimeterEdge],
+) -> Result<(), String> {
+    for section_index in 0..parameters.sections.len() {
+        if !parameters.doors.iter().any(|door| {
+            door.section_index == section_index
+                && door.floor == 0
+                && edges.iter().any(|edge| {
+                    edge.section_index == door.section_index && edge.edge_index == door.edge_index
+                })
+        }) {
+            return Err(format!(
+                "Place at least one exterior door on section {}",
+                section_index + 1
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_dimension(value: f32, label: &str) -> Result<(), String> {
     if !value.is_finite() || value <= 0.0 || value > MAX_DIMENSION {
         return Err(format!(
@@ -364,6 +402,31 @@ fn validate_dimension(value: f32, label: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+pub(crate) fn regular_window_offsets(edge_length: f32, width: f32, minimum_gap: f32) -> Vec<f32> {
+    if !edge_length.is_finite()
+        || !width.is_finite()
+        || !minimum_gap.is_finite()
+        || edge_length <= 0.0
+        || width <= 0.0
+        || minimum_gap < 0.0
+    {
+        return Vec::new();
+    }
+
+    let count = (((edge_length - minimum_gap) / (width + minimum_gap))
+        .floor()
+        .max(0.0) as usize)
+        .min(64);
+    if count == 0 {
+        return Vec::new();
+    }
+    let end_gap =
+        (edge_length - count as f32 * width - count.saturating_sub(1) as f32 * minimum_gap) * 0.5;
+    (0..count)
+        .map(|index| end_gap + index as f32 * (width + minimum_gap))
+        .collect()
 }
 
 pub fn perimeter_edges(parameters: &BuildingParameters) -> Result<Vec<PerimeterEdge>, String> {
@@ -464,7 +527,7 @@ pub fn load_generator_settings(mesh_path: &Path) -> Result<Option<BuildingParame
     let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let parameters: BuildingParameters =
         serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display()))?;
-    validate_building_parameters(&parameters)?;
+    validate_building_draft_parameters(&parameters)?;
     Ok(Some(parameters))
 }
 
@@ -472,7 +535,7 @@ pub fn save_generator_settings(
     mesh_path: &Path,
     parameters: &BuildingParameters,
 ) -> Result<(), String> {
-    validate_building_parameters(parameters)?;
+    validate_building_draft_parameters(parameters)?;
     let path = generator_settings_path(mesh_path);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
@@ -752,20 +815,13 @@ fn openings_for_edge(parameters: &BuildingParameters, edge: &PerimeterEdge) -> V
                 }),
         ),
         WindowMode::Regular => {
-            let spacing = parameters.windows.spacing;
             let width = parameters.windows.width;
-            let count = if edge.length >= width {
-                (((edge.length - width) / spacing).floor() as usize + 1).min(64)
-            } else {
-                0
-            };
+            let offsets = regular_window_offsets(edge.length, width, parameters.windows.spacing);
             for floor in 0..parameters.floors {
-                for index in 0..count {
-                    let center =
-                        edge.length * 0.5 + (index as f32 - (count - 1) as f32 * 0.5) * spacing;
+                for offset in offsets.iter().copied() {
                     let candidate = Opening {
-                        start: center - width * 0.5,
-                        end: center + width * 0.5,
+                        start: offset,
+                        end: offset + width,
                         bottom: floor as f32 * parameters.floor_height + parameters.windows.sill,
                         top: floor as f32 * parameters.floor_height
                             + parameters.windows.sill
@@ -1033,6 +1089,34 @@ mod tests {
         assert_eq!(section.shape, FootprintShape::Rectangle);
     }
 
+    fn add_doors_for_uncovered_sections(parameters: &mut BuildingParameters) {
+        let edges = perimeter_edges(parameters).unwrap();
+        for section_index in 0..parameters.sections.len() {
+            if parameters
+                .doors
+                .iter()
+                .any(|door| door.section_index == section_index)
+            {
+                continue;
+            }
+            let edge = edges
+                .iter()
+                .rev()
+                .find(|edge| edge.section_index == section_index)
+                .unwrap();
+            let width = edge.length.min(1.0);
+            parameters.doors.push(FacadeOpening {
+                section_index,
+                edge_index: edge.edge_index,
+                floor: 0,
+                offset: (edge.length - width) * 0.5,
+                width,
+                height: 2.2_f32.min(parameters.floor_height),
+                sill: 0.0,
+            });
+        }
+    }
+
     #[test]
     fn generates_all_supported_footprint_shapes() {
         for shape in [
@@ -1040,7 +1124,7 @@ mod tests {
             FootprintShape::Triangle,
             FootprintShape::Hexagon,
         ] {
-            let parameters = BuildingParameters {
+            let mut parameters = BuildingParameters {
                 sections: vec![FootprintSection {
                     shape,
                     width: 6.0,
@@ -1049,10 +1133,57 @@ mod tests {
                 }],
                 ..BuildingParameters::default()
             };
+            add_doors_for_uncovered_sections(&mut parameters);
             let generated = generate_building(&parameters).unwrap();
             assert!(!generated.mesh.vertices.is_empty());
             assert!(generated.mesh.face_count() > 0);
         }
+    }
+
+    #[test]
+    fn every_footprint_section_requires_a_perimeter_door_to_generate() {
+        let mut parameters = BuildingParameters::default();
+        assert!(
+            validate_building_parameters(&parameters)
+                .unwrap_err()
+                .contains("section 1")
+        );
+        assert!(generate_building(&parameters).is_err());
+
+        add_doors_for_uncovered_sections(&mut parameters);
+        assert!(validate_building_parameters(&parameters).is_ok());
+
+        let mut upper_floor_door = parameters.clone();
+        upper_floor_door.doors[0].floor = 1;
+        assert!(validate_building_door_coverage(&upper_floor_door).is_err());
+
+        parameters.sections.push(FootprintSection {
+            x: 4.0,
+            ..FootprintSection::default()
+        });
+        assert!(
+            validate_building_door_coverage(&parameters)
+                .unwrap_err()
+                .contains("section 2")
+        );
+    }
+
+    #[test]
+    fn generator_settings_can_be_saved_before_all_sections_have_doors() {
+        let directory =
+            std::env::temp_dir().join(format!("gridgame-building-draft-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        let mesh_path = directory.join("draft.glb");
+        let parameters = BuildingParameters::default();
+
+        save_generator_settings(&mesh_path, &parameters).unwrap();
+        assert_eq!(
+            load_generator_settings(&mesh_path).unwrap(),
+            Some(parameters)
+        );
+
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -1194,6 +1325,7 @@ mod tests {
             height: 1.0,
             sill: 1.0,
         });
+        add_doors_for_uncovered_sections(&mut parameters);
         let generated = generate_building(&parameters).unwrap();
         assert!(
             generated
@@ -1227,11 +1359,26 @@ mod tests {
     }
 
     #[test]
+    fn regular_window_gap_is_measured_between_edges_and_wall_ends() {
+        let offsets = regular_window_offsets(10.0, 2.0, 2.0);
+        assert_eq!(offsets, vec![2.0, 6.0]);
+        assert!((offsets[0] - 2.0).abs() < 1e-5);
+        assert!((offsets[1] - (offsets[0] + 2.0 + 2.0)).abs() < 1e-5);
+        assert!((10.0 - offsets[1] - 2.0 - 2.0).abs() < 1e-5);
+        assert!(regular_window_offsets(4.9, 1.0, 2.0).is_empty());
+
+        let centered_offsets = regular_window_offsets(11.0, 2.0, 2.0);
+        assert_eq!(centered_offsets, vec![2.5, 6.5]);
+        assert!((centered_offsets[1] - centered_offsets[0] - 4.0).abs() < 1e-5);
+    }
+
+    #[test]
     fn regular_windows_repeat_across_each_floor() {
-        let parameters = BuildingParameters {
+        let mut parameters = BuildingParameters {
             floors: 16,
             ..BuildingParameters::default()
         };
+        add_doors_for_uncovered_sections(&mut parameters);
         let generated = generate_building(&parameters).unwrap();
         let window_faces = generated
             .metadata
@@ -1241,7 +1388,7 @@ mod tests {
             .unwrap()
             .faces
             .len();
-        assert_eq!(window_faces, 16 * 8 * 2);
+        assert_eq!(window_faces, 16 * 4 * 2 - 2);
     }
 
     #[test]
@@ -1252,7 +1399,8 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&directory);
         fs::create_dir_all(&directory).unwrap();
-        let parameters = BuildingParameters::default();
+        let mut parameters = BuildingParameters::default();
+        add_doors_for_uncovered_sections(&mut parameters);
         let generated = generate_building(&parameters).unwrap();
         let path =
             save_generated_building_asset_at(&directory, "Small Building", &generated, &parameters)

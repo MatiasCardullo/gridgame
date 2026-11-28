@@ -1,6 +1,7 @@
 pub mod api;
 pub mod base_interior;
 pub mod build_units;
+pub mod building_generator;
 pub mod common;
 pub mod debug;
 pub mod map_common;

@@ -3,6 +3,11 @@ use std::collections::{HashMap, HashSet};
 use macroquad::prelude::*;
 
 use crate::core::api::{ApiBuildingKind, ApiCommand, ApiReply};
+use crate::core::building_generator::{
+    BuildingParameters, ColumnStyle, FacadeOpening, FootprintSection, FootprintShape, RoofType,
+    WindowMode, footprint_section_points, generate_building, load_generator_settings,
+    perimeter_edges, save_generated_building_asset, save_generator_settings,
+};
 use crate::core::object_assets::{
     BUILDING_PREVIEW_CELL_GUIDE_RADIUS, BUILDING_PREVIEW_CELL_RADIUS, EditableMesh,
     FaceGroupProgram, FaceMetadata, MeshPrimitive, ObjectCatalog, ObjectCategory, ObjectId,
@@ -18,8 +23,9 @@ use transform::{
     transform_has_effect, transform_position,
 };
 use ui::{
-    button, draw_group_action_button, draw_list_row, draw_numeric_transform_panel,
-    draw_object_snap_panel, draw_status_bar, list_row_clicked, numeric_transform_panel_rect,
+    button, draw_building_generator_panel, draw_group_action_button, draw_list_row,
+    draw_numeric_transform_panel, draw_object_snap_panel, draw_status_bar,
+    handle_building_generator_keys, list_row_clicked, numeric_transform_panel_rect,
 };
 
 #[cfg(test)]
@@ -71,6 +77,46 @@ enum TransformAxis {
     X,
     Y,
     Z,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum OpeningTool {
+    #[default]
+    None,
+    Window,
+    Door,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BlueprintView {
+    center: Vec2,
+    scale: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum BlueprintDrag {
+    Place {
+        shape: FootprintShape,
+        start: [f32; 2],
+        section_index: usize,
+    },
+    Move {
+        section_index: usize,
+        start: [f32; 2],
+        origin: [f32; 2],
+    },
+    Resize {
+        section_index: usize,
+        start: [f32; 2],
+        width: f32,
+        depth: f32,
+        rotation_degrees: f32,
+    },
+    Rotate {
+        section_index: usize,
+        start_angle: f32,
+        rotation_degrees: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -283,6 +329,18 @@ pub struct CadSceneState {
     paint_hex_selected: bool,
     paint_hex_last_click: f64,
     primitive_placement: Option<PrimitivePlacement>,
+    building_generator_open: bool,
+    building_parameters: Option<BuildingParameters>,
+    building_selected_section: Option<usize>,
+    building_pending_shape: Option<FootprintShape>,
+    building_blueprint_drag: Option<BlueprintDrag>,
+    building_blueprint_view: Option<BlueprintView>,
+    building_opening_tool: OpeningTool,
+    building_selected_floor: u8,
+    building_asset_name: String,
+    building_asset_name_focused: bool,
+    building_asset_name_selected: bool,
+    building_notice: Option<String>,
     grid_snap: bool,
     grid_spacing: f32,
     interaction_preview: bool,
@@ -352,6 +410,18 @@ impl Default for CadSceneState {
             paint_hex_selected: false,
             paint_hex_last_click: -1.0,
             primitive_placement: None,
+            building_generator_open: false,
+            building_parameters: None,
+            building_selected_section: None,
+            building_pending_shape: None,
+            building_blueprint_drag: None,
+            building_blueprint_view: None,
+            building_opening_tool: OpeningTool::None,
+            building_selected_floor: 0,
+            building_asset_name: "custom_building".to_string(),
+            building_asset_name_focused: false,
+            building_asset_name_selected: false,
+            building_notice: None,
             grid_snap: false,
             grid_spacing: 0.5,
             interaction_preview: false,
@@ -2492,7 +2562,72 @@ fn save_selected_mesh(catalog: &mut ObjectCatalog, state: &CadSceneState) -> Res
     let mesh = selected_mesh(catalog, state)
         .cloned()
         .ok_or_else(|| "Selected object is unavailable".to_string())?;
-    catalog.save(state.selected, mesh)
+    catalog.save(state.selected, mesh)?;
+    if let Some(parameters) = &state.building_parameters {
+        let mesh_path = selected_entry(catalog, state.selected)
+            .map(|entry| std::path::Path::new(entry.definition.path))
+            .ok_or_else(|| "Selected object is unavailable".to_string())?;
+        save_generator_settings(mesh_path, parameters)?;
+    }
+    Ok(())
+}
+
+fn open_building_generator(
+    catalog: &ObjectCatalog,
+    state: &mut CadSceneState,
+) -> Result<(), String> {
+    let mesh_path = selected_entry(catalog, state.selected)
+        .map(|entry| std::path::Path::new(entry.definition.path))
+        .ok_or_else(|| "Selected building is unavailable".to_string())?;
+    if state.building_parameters.is_none() {
+        state.building_parameters =
+            Some(load_generator_settings(mesh_path)?.unwrap_or_else(BuildingParameters::default));
+    }
+    state.building_selected_section = Some(0);
+    state.building_pending_shape = None;
+    state.building_blueprint_drag = None;
+    state.building_blueprint_view = None;
+    state.building_opening_tool = OpeningTool::None;
+    state.building_selected_floor = 0;
+    state.building_asset_name = "custom_building".to_string();
+    state.building_asset_name_focused = false;
+    state.building_asset_name_selected = false;
+    state.building_generator_open = true;
+    state.error = None;
+    Ok(())
+}
+
+fn preview_building_generator(
+    catalog: &mut ObjectCatalog,
+    state: &mut CadSceneState,
+) -> Result<(), String> {
+    let parameters = state
+        .building_parameters
+        .as_ref()
+        .ok_or_else(|| "Building generator settings are unavailable".to_string())?;
+    let generated = generate_building(parameters)?;
+    let snapshot = capture_snapshot(catalog, state)?;
+    catalog.replace_mesh(state.selected, generated.mesh, generated.metadata)?;
+    push_undo(state, snapshot);
+    state.dirty = true;
+    state.selected_faces.clear();
+    state.selected_vertices.clear();
+    state.selected_edges.clear();
+    state.selected_group = None;
+    state.building_generator_open = false;
+    state.error = None;
+    Ok(())
+}
+
+fn save_building_generator_separately(state: &mut CadSceneState) -> Result<(), String> {
+    let parameters = state
+        .building_parameters
+        .as_ref()
+        .ok_or_else(|| "Building generator settings are unavailable".to_string())?;
+    let generated = generate_building(parameters)?;
+    let path = save_generated_building_asset(&state.building_asset_name, &generated, parameters)?;
+    state.building_notice = Some(format!("Saved generated asset to {}", path.display()));
+    Ok(())
 }
 
 fn restore_original_mesh(
@@ -4307,7 +4442,10 @@ pub fn run(
         142.0,
     );
     if is_key_pressed(KeyCode::Escape) {
-        if state.exit_confirmation_open {
+        if state.building_generator_open {
+            state.building_generator_open = false;
+            state.building_asset_name_focused = false;
+        } else if state.exit_confirmation_open {
             state.exit_confirmation_open = false;
         } else if state.group_config_dialog.is_some() {
             state.group_config_dialog = None;
@@ -4411,7 +4549,39 @@ pub fn run(
     }
     let mut modal_open = state.exit_confirmation_open
         || state.group_config_dialog.is_some()
-        || state.primitive_placement.is_some();
+        || state.primitive_placement.is_some()
+        || state.building_generator_open;
+    if state.building_generator_open && state.building_asset_name_focused {
+        while let Some(character) = get_char_pressed() {
+            if character.is_ascii_alphanumeric()
+                || character.is_ascii_whitespace()
+                || matches!(character, '-' | '_')
+            {
+                if state.building_asset_name_selected {
+                    state.building_asset_name.clear();
+                    state.building_asset_name_selected = false;
+                }
+                if state.building_asset_name.len() < 64 {
+                    state.building_asset_name.push(character);
+                }
+            }
+        }
+        if is_key_pressed(KeyCode::Backspace) && !state.building_asset_name.is_empty() {
+            if state.building_asset_name_selected {
+                state.building_asset_name.clear();
+                state.building_asset_name_selected = false;
+            } else {
+                state.building_asset_name.pop();
+            }
+        }
+        if is_key_pressed(KeyCode::Enter) {
+            state.building_asset_name_focused = false;
+            state.building_asset_name_selected = false;
+        }
+    }
+    if state.building_generator_open && !state.building_asset_name_focused {
+        handle_building_generator_keys(state);
+    }
     if !modal_open && state.numeric_transform_open && state.numeric_transform_focused {
         let target = &mut state.numeric_transform_values;
         let mut changed = false;
@@ -4605,7 +4775,8 @@ pub fn run(
             }
         }
     }
-    let mut ui_capturing = sidebar.contains(ctx.mouse)
+    let mut ui_capturing = state.building_generator_open
+        || sidebar.contains(ctx.mouse)
         || toolbar.contains(ctx.mouse)
         || view_panel.contains(ctx.mouse)
         || paint_panel.contains(ctx.mouse)
@@ -4956,6 +5127,18 @@ pub fn run(
         }
     }
     x += 94.0;
+    if state.editing
+        && state.category == ObjectCategory::Buildings
+        && !modal_open
+        && !rename_dialog_open
+        && button(ctx, Rect::new(x, 12.0, 108.0, 34.0), "Smart Build")
+    {
+        match open_building_generator(catalog, state) {
+            Ok(()) => modal_open = true,
+            Err(error) => state.error = Some(error),
+        }
+    }
+    x += 116.0;
     if !modal_open
         && !rename_dialog_open
         && state.editing
@@ -5376,8 +5559,10 @@ pub fn run(
     }
 
     let camera = cad_view_camera(state);
-    let editor_modal_open =
-        state.exit_confirmation_open || state.group_config_dialog.is_some() || rename_dialog_open;
+    let editor_modal_open = state.exit_confirmation_open
+        || state.group_config_dialog.is_some()
+        || rename_dialog_open
+        || state.building_generator_open;
     let viewport_active = state.gizmo_drag.is_some()
         || (!editor_modal_open && viewport.contains(ctx.mouse) && !ui_capturing);
     if viewport_active && state.gizmo_drag.is_none() && is_mouse_button_down(MouseButton::Right) {
@@ -6556,6 +6741,7 @@ pub fn run(
             let _ = button(ctx, placement_cancel_rect(viewport), "Cancel");
         }
     }
+    draw_building_generator_panel(ctx, catalog, state);
     draw_status_bar(ctx, catalog, state);
 }
 

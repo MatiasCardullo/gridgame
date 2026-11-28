@@ -2788,14 +2788,24 @@ impl ObjectCatalog {
             .ok_or_else(|| format!("unknown object id {id:?}"))?;
         metadata.validate(mesh.face_count())?;
         let path = Path::new(entry.definition.path);
-        save_glb(path, &mesh)?;
-        save_face_metadata(path, &metadata)?;
+        save_mesh_with_metadata(path, &mesh, &metadata)?;
         entry.mesh = Some(mesh);
         entry.metadata = metadata;
         entry.metadata_error = None;
         entry.error = None;
         Ok(())
     }
+}
+
+pub fn save_mesh_with_metadata(
+    mesh_path: &Path,
+    mesh: &EditableMesh,
+    metadata: &FaceMetadata,
+) -> Result<(), String> {
+    let mut metadata = metadata.clone();
+    metadata.validate(mesh.face_count())?;
+    save_glb(mesh_path, mesh)?;
+    save_face_metadata(mesh_path, &metadata)
 }
 
 fn face_metadata_path(mesh_path: &Path) -> std::path::PathBuf {

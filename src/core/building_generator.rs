@@ -1,0 +1,1279 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use macroquad::prelude::{Color, Vec2, Vec3, Vertex, vec3};
+use serde::{Deserialize, Serialize};
+
+use super::object_assets::{EditableMesh, FaceMetadata, save_mesh_with_metadata};
+
+const MAX_SECTIONS: usize = 32;
+const MAX_FLOORS: u8 = 16;
+const MAX_GENERATED_OPENINGS: usize = 512;
+const MAX_DIMENSION: f32 = 100.0;
+const EDGE_EPSILON: f32 = 0.0001;
+const WALL_COLOR: Color = Color::from_rgba(205, 190, 160, 255);
+const ROOF_COLOR: Color = Color::from_rgba(110, 108, 104, 255);
+const COLUMN_COLOR: Color = Color::from_rgba(155, 145, 128, 255);
+const WINDOW_COLOR: Color = Color::from_rgba(110, 175, 205, 190);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FootprintShape {
+    #[default]
+    #[serde(alias = "square")]
+    Rectangle,
+    Triangle,
+    Hexagon,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColumnStyle {
+    #[default]
+    None,
+    Square,
+    Round,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoofType {
+    #[default]
+    Flat,
+    Gable,
+    Hip,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowMode {
+    None,
+    #[default]
+    Regular,
+    Custom,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FootprintSection {
+    pub shape: FootprintShape,
+    pub x: f32,
+    pub z: f32,
+    pub width: f32,
+    pub depth: f32,
+    pub rotation_degrees: f32,
+}
+
+impl Default for FootprintSection {
+    fn default() -> Self {
+        Self {
+            shape: FootprintShape::Rectangle,
+            x: 0.0,
+            z: 0.0,
+            width: 4.0,
+            depth: 4.0,
+            rotation_degrees: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FacadeOpening {
+    pub section_index: usize,
+    pub edge_index: usize,
+    pub floor: u8,
+    pub offset: f32,
+    pub width: f32,
+    pub height: f32,
+    pub sill: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowSettings {
+    pub mode: WindowMode,
+    pub spacing: f32,
+    pub width: f32,
+    pub height: f32,
+    pub sill: f32,
+    pub custom: Vec<FacadeOpening>,
+}
+
+impl Default for WindowSettings {
+    fn default() -> Self {
+        Self {
+            mode: WindowMode::Regular,
+            spacing: 2.5,
+            width: 1.0,
+            height: 1.2,
+            sill: 0.9,
+            custom: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuildingParameters {
+    pub sections: Vec<FootprintSection>,
+    pub floors: u8,
+    pub floor_height: f32,
+    pub columns: ColumnStyle,
+    pub roof: RoofType,
+    pub windows: WindowSettings,
+    pub doors: Vec<FacadeOpening>,
+}
+
+impl Default for BuildingParameters {
+    fn default() -> Self {
+        Self {
+            sections: vec![FootprintSection::default()],
+            floors: 1,
+            floor_height: 3.2,
+            columns: ColumnStyle::None,
+            roof: RoofType::Flat,
+            windows: WindowSettings::default(),
+            doors: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PerimeterEdge {
+    pub section_index: usize,
+    pub edge_index: usize,
+    pub start: [f32; 2],
+    pub end: [f32; 2],
+    pub length: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct GeneratedBuilding {
+    pub mesh: EditableMesh,
+    pub metadata: FaceMetadata,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct PointKey(i64, i64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct EdgeKey(PointKey, PointKey);
+
+#[derive(Clone, Copy)]
+struct Opening {
+    start: f32,
+    end: f32,
+    bottom: f32,
+    top: f32,
+    window: bool,
+}
+
+struct MeshBuilder {
+    mesh: EditableMesh,
+    groups: BTreeMap<String, Vec<usize>>,
+    group: String,
+}
+
+impl Default for MeshBuilder {
+    fn default() -> Self {
+        Self {
+            mesh: EditableMesh {
+                vertices: Vec::new(),
+                indices: Vec::new(),
+            },
+            groups: BTreeMap::new(),
+            group: String::new(),
+        }
+    }
+}
+
+impl MeshBuilder {
+    fn set_group(&mut self, group: &str) {
+        self.group.clear();
+        self.group.push_str(group);
+    }
+
+    fn triangle(&mut self, a: Vec3, b: Vec3, c: Vec3, color: Color) {
+        let face = self.mesh.indices.len() / 3;
+        let first = self.mesh.vertices.len() as u32;
+        self.mesh.vertices.extend([
+            Vertex::new2(a, Vec2::ZERO, color),
+            Vertex::new2(b, Vec2::ZERO, color),
+            Vertex::new2(c, Vec2::ZERO, color),
+        ]);
+        self.mesh
+            .indices
+            .extend_from_slice(&[first, first + 1, first + 2]);
+        self.groups
+            .entry(self.group.clone())
+            .or_default()
+            .push(face);
+    }
+
+    fn quad(&mut self, a: Vec3, b: Vec3, c: Vec3, d: Vec3, color: Color) {
+        self.triangle(a, b, c, color);
+        self.triangle(a, c, d, color);
+    }
+
+    fn finish(self) -> Result<GeneratedBuilding, String> {
+        if self.mesh.vertices.len() > u16::MAX as usize + 1 {
+            return Err("Generated building exceeds the mesh vertex limit".to_string());
+        }
+        let mut metadata = FaceMetadata::for_face_count(self.mesh.face_count());
+        for (name, faces) in self.groups {
+            if faces.is_empty() {
+                continue;
+            }
+            let group_id = metadata.create_group_under(&faces, None)?;
+            metadata.rename_group(group_id, name)?;
+        }
+        Ok(GeneratedBuilding {
+            mesh: self.mesh,
+            metadata,
+        })
+    }
+}
+
+pub fn validate_building_parameters(parameters: &BuildingParameters) -> Result<(), String> {
+    if parameters.sections.is_empty() || parameters.sections.len() > MAX_SECTIONS {
+        return Err(format!(
+            "A building needs between 1 and {MAX_SECTIONS} footprint sections"
+        ));
+    }
+    if !(1..=MAX_FLOORS).contains(&parameters.floors) {
+        return Err(format!("Floor count must be between 1 and {MAX_FLOORS}"));
+    }
+    validate_dimension(parameters.floor_height, "Floor height")?;
+    if parameters.floor_height < 1.0 {
+        return Err("Floor height must be at least 1".to_string());
+    }
+
+    for (index, section) in parameters.sections.iter().enumerate() {
+        if !section.x.is_finite()
+            || !section.z.is_finite()
+            || !section.rotation_degrees.is_finite()
+            || section.x.abs() > MAX_DIMENSION * 10.0
+            || section.z.abs() > MAX_DIMENSION * 10.0
+        {
+            return Err(format!(
+                "Footprint section {} has invalid coordinates",
+                index + 1
+            ));
+        }
+        validate_dimension(section.width, "Footprint width")?;
+        validate_dimension(section.depth, "Footprint depth")?;
+    }
+
+    validate_dimension(parameters.windows.spacing, "Window spacing")?;
+    validate_dimension(parameters.windows.width, "Window width")?;
+    validate_dimension(parameters.windows.height, "Window height")?;
+    if !parameters.windows.sill.is_finite() || parameters.windows.sill < 0.0 {
+        return Err("Window sill height must be finite and non-negative".to_string());
+    }
+    if parameters.windows.mode != WindowMode::None
+        && (parameters.windows.width > parameters.windows.spacing
+            || parameters.windows.sill + parameters.windows.height > parameters.floor_height)
+    {
+        return Err("Window dimensions do not fit within the selected floor".to_string());
+    }
+
+    let edges = perimeter_edges(parameters)?;
+    let regular_window_count = if parameters.windows.mode == WindowMode::Regular {
+        edges
+            .iter()
+            .map(|edge| {
+                if edge.length < parameters.windows.width {
+                    0
+                } else {
+                    (((edge.length - parameters.windows.width) / parameters.windows.spacing).floor()
+                        as usize
+                        + 1)
+                        * parameters.floors as usize
+                }
+            })
+            .sum::<usize>()
+    } else {
+        0
+    };
+    let opening_count = parameters.doors.len()
+        + match parameters.windows.mode {
+            WindowMode::None => 0,
+            WindowMode::Regular => regular_window_count,
+            WindowMode::Custom => parameters.windows.custom.len(),
+        };
+    if opening_count > MAX_GENERATED_OPENINGS {
+        return Err(format!(
+            "Building designs are limited to {MAX_GENERATED_OPENINGS} total windows and doors"
+        ));
+    }
+    for opening in parameters
+        .doors
+        .iter()
+        .chain(parameters.windows.custom.iter())
+    {
+        if opening.floor >= parameters.floors {
+            return Err(format!(
+                "Opening floor {} is outside the building's floor count",
+                opening.floor + 1
+            ));
+        }
+        if !opening.offset.is_finite()
+            || opening.offset < 0.0
+            || !opening.sill.is_finite()
+            || opening.sill < 0.0
+        {
+            return Err("Opening offsets and sill heights must be finite and non-negative".into());
+        }
+        validate_dimension(opening.width, "Opening width")?;
+        validate_dimension(opening.height, "Opening height")?;
+        if opening.sill + opening.height > parameters.floor_height {
+            return Err("Opening height does not fit within its floor".to_string());
+        }
+        let edge = edges
+            .iter()
+            .find(|edge| {
+                edge.section_index == opening.section_index && edge.edge_index == opening.edge_index
+            })
+            .ok_or_else(|| {
+                format!(
+                    "Opening refers to non-perimeter edge {} on section {}",
+                    opening.edge_index + 1,
+                    opening.section_index + 1
+                )
+            })?;
+        if opening.offset + opening.width > edge.length + EDGE_EPSILON {
+            return Err("Opening extends beyond its selected wall".to_string());
+        }
+    }
+    for door in &parameters.doors {
+        if door.floor != 0 {
+            return Err("Doors can only be placed on the ground floor".to_string());
+        }
+    }
+    if parameters.windows.custom.len() > 256 || parameters.doors.len() > 64 {
+        return Err("Too many custom openings in the building design".to_string());
+    }
+    Ok(())
+}
+
+fn validate_dimension(value: f32, label: &str) -> Result<(), String> {
+    if !value.is_finite() || value <= 0.0 || value > MAX_DIMENSION {
+        return Err(format!(
+            "{label} must be greater than 0 and at most {MAX_DIMENSION}"
+        ));
+    }
+    Ok(())
+}
+
+pub fn perimeter_edges(parameters: &BuildingParameters) -> Result<Vec<PerimeterEdge>, String> {
+    validate_section_layout(&parameters.sections)?;
+    let mut edges = HashMap::<EdgeKey, Vec<PerimeterEdge>>::new();
+    for (section_index, section) in parameters.sections.iter().enumerate() {
+        let points = section_points(section);
+        for edge_index in 0..points.len() {
+            let start = points[edge_index];
+            let end = points[(edge_index + 1) % points.len()];
+            let edge = PerimeterEdge {
+                section_index,
+                edge_index,
+                start: [start.x, start.y],
+                end: [end.x, end.y],
+                length: (end - start).length(),
+            };
+            edges.entry(edge_key(start, end)).or_default().push(edge);
+        }
+    }
+    let mut perimeter = Vec::new();
+    for matching in edges.into_values() {
+        if matching.len() > 2 {
+            return Err("Three or more footprint sections share the same edge".to_string());
+        }
+        if matching.len() == 1 {
+            perimeter.push(matching[0]);
+        }
+    }
+    perimeter.sort_by_key(|edge| (edge.section_index, edge.edge_index));
+    Ok(perimeter)
+}
+
+pub fn footprint_section_points(section: &FootprintSection) -> Vec<[f32; 2]> {
+    section_points(section)
+        .into_iter()
+        .map(|point| [point.x, point.y])
+        .collect()
+}
+
+pub fn generate_building(parameters: &BuildingParameters) -> Result<GeneratedBuilding, String> {
+    validate_building_parameters(parameters)?;
+    let perimeter = perimeter_edges(parameters)?;
+    let wall_height = parameters.floors as f32 * parameters.floor_height;
+    let mut builder = MeshBuilder::default();
+
+    for (section_index, section) in parameters.sections.iter().enumerate() {
+        let points = section_points(section);
+        builder.set_group(&format!("Section {} Floor", section_index + 1));
+        add_horizontal_polygon(&mut builder, &points, 0.0, WALL_COLOR);
+
+        builder.set_group(&format!("Section {} Roof", section_index + 1));
+        add_roof(&mut builder, section, &points, wall_height, parameters.roof);
+    }
+
+    let mut edge_vertices = BTreeMap::<PointKey, Vec3>::new();
+    for edge in &perimeter {
+        edge_vertices.insert(
+            point_key(Vec2::from_array(edge.start)),
+            Vec3::new(edge.start[0], 0.0, edge.start[1]),
+        );
+        edge_vertices.insert(
+            point_key(Vec2::from_array(edge.end)),
+            Vec3::new(edge.end[0], 0.0, edge.end[1]),
+        );
+        let mut openings = openings_for_edge(parameters, edge);
+        openings.sort_by(|a, b| a.start.total_cmp(&b.start));
+        validate_opening_overlaps(&openings)?;
+        builder.set_group(&format!("Section {} Walls", edge.section_index + 1));
+        add_wall(&mut builder, edge, wall_height, &openings);
+        for opening in openings.iter().filter(|opening| opening.window) {
+            add_window_pane(&mut builder, edge, opening);
+        }
+    }
+
+    builder.set_group("Columns");
+    match parameters.columns {
+        ColumnStyle::None => {}
+        ColumnStyle::Square | ColumnStyle::Round => {
+            let width = 0.28_f32.min(parameters.floor_height * 0.2);
+            for point in edge_vertices.values() {
+                add_column(&mut builder, *point, wall_height, width, parameters.columns);
+            }
+        }
+    }
+    builder.finish()
+}
+
+pub fn generator_settings_path(mesh_path: &Path) -> PathBuf {
+    mesh_path.with_extension("building.json")
+}
+
+pub fn load_generator_settings(mesh_path: &Path) -> Result<Option<BuildingParameters>, String> {
+    let path = generator_settings_path(mesh_path);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let parameters: BuildingParameters =
+        serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    validate_building_parameters(&parameters)?;
+    Ok(Some(parameters))
+}
+
+pub fn save_generator_settings(
+    mesh_path: &Path,
+    parameters: &BuildingParameters,
+) -> Result<(), String> {
+    validate_building_parameters(parameters)?;
+    let path = generator_settings_path(mesh_path);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    }
+    let json = serde_json::to_vec_pretty(parameters).map_err(|error| error.to_string())?;
+    fs::write(&path, json).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+pub fn save_generated_building_asset(
+    name: &str,
+    generated: &GeneratedBuilding,
+    parameters: &BuildingParameters,
+) -> Result<PathBuf, String> {
+    save_generated_building_asset_at(
+        Path::new("assets/objects/generated_buildings"),
+        name,
+        generated,
+        parameters,
+    )
+}
+
+fn save_generated_building_asset_at(
+    directory: &Path,
+    name: &str,
+    generated: &GeneratedBuilding,
+    parameters: &BuildingParameters,
+) -> Result<PathBuf, String> {
+    validate_building_parameters(parameters)?;
+    let slug = asset_slug(name)?;
+    fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+    let mesh_path = directory.join(format!("{slug}.glb"));
+    let settings_path = generator_settings_path(&mesh_path);
+    if mesh_path.exists() || settings_path.exists() || mesh_path.with_extension("cad.json").exists()
+    {
+        return Err(format!("Generated building asset '{slug}' already exists"));
+    }
+    save_mesh_with_metadata(&mesh_path, &generated.mesh, &generated.metadata)?;
+    save_generator_settings(&mesh_path, parameters)?;
+    Ok(mesh_path)
+}
+
+fn asset_slug(name: &str) -> Result<String, String> {
+    let mut slug = String::new();
+    let mut separator = false;
+    for character in name.trim().chars() {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character.to_ascii_lowercase());
+            separator = false;
+        } else if (character.is_ascii_whitespace() || character == '-' || character == '_')
+            && !slug.is_empty()
+            && !separator
+        {
+            slug.push('_');
+            separator = true;
+        }
+    }
+    while slug.ends_with('_') {
+        slug.pop();
+    }
+    if slug.is_empty() || slug.len() > 64 {
+        return Err("Asset name must contain 1 to 64 ASCII letters or numbers".to_string());
+    }
+    Ok(slug)
+}
+
+fn section_points(section: &FootprintSection) -> Vec<Vec2> {
+    let local_points = match section.shape {
+        FootprintShape::Rectangle => vec![
+            vec2(-section.width * 0.5, -section.depth * 0.5),
+            vec2(section.width * 0.5, -section.depth * 0.5),
+            vec2(section.width * 0.5, section.depth * 0.5),
+            vec2(-section.width * 0.5, section.depth * 0.5),
+        ],
+        FootprintShape::Triangle => vec![
+            vec2(-section.width * 0.5, -section.depth / 3.0),
+            vec2(section.width * 0.5, -section.depth / 3.0),
+            vec2(0.0, section.depth * 2.0 / 3.0),
+        ],
+        FootprintShape::Hexagon => (0..6)
+            .map(|side| {
+                let angle = std::f32::consts::TAU * side as f32 / 6.0 - std::f32::consts::FRAC_PI_2;
+                vec2(
+                    angle.cos() * section.width * 0.5,
+                    angle.sin() * section.depth * 0.5,
+                )
+            })
+            .collect(),
+    };
+    let rotation = section.rotation_degrees.to_radians();
+    let (sin, cos) = rotation.sin_cos();
+    local_points
+        .into_iter()
+        .map(|point| {
+            vec2(
+                section.x + point.x * cos - point.y * sin,
+                section.z + point.x * sin + point.y * cos,
+            )
+        })
+        .collect()
+}
+
+fn edge_key(start: Vec2, end: Vec2) -> EdgeKey {
+    let mut a = point_key(start);
+    let mut b = point_key(end);
+    if (a.0, a.1) > (b.0, b.1) {
+        std::mem::swap(&mut a, &mut b);
+    }
+    EdgeKey(a, b)
+}
+
+fn point_key(point: Vec2) -> PointKey {
+    PointKey(
+        (point.x / EDGE_EPSILON).round() as i64,
+        (point.y / EDGE_EPSILON).round() as i64,
+    )
+}
+
+fn validate_section_layout(sections: &[FootprintSection]) -> Result<(), String> {
+    let polygons = sections.iter().map(section_points).collect::<Vec<_>>();
+    for left_index in 0..polygons.len() {
+        for right_index in left_index + 1..polygons.len() {
+            let left = &polygons[left_index];
+            let right = &polygons[right_index];
+            let left_edges = (0..left.len())
+                .map(|index| edge_key(left[index], left[(index + 1) % left.len()]))
+                .collect::<HashSet<_>>();
+            let right_edges = (0..right.len())
+                .map(|index| edge_key(right[index], right[(index + 1) % right.len()]))
+                .collect::<HashSet<_>>();
+            if left_edges == right_edges {
+                return Err("Footprint sections cannot occupy the same space".to_string());
+            }
+            for point in left {
+                if point_strictly_inside(*point, right) {
+                    return Err(
+                        "Footprint sections cannot overlap; move sections to meet at edges"
+                            .to_string(),
+                    );
+                }
+            }
+            for point in right {
+                if point_strictly_inside(*point, left) {
+                    return Err(
+                        "Footprint sections cannot overlap; move sections to meet at edges"
+                            .to_string(),
+                    );
+                }
+            }
+            for left_edge in 0..left.len() {
+                let a = left[left_edge];
+                let b = left[(left_edge + 1) % left.len()];
+                for right_edge in 0..right.len() {
+                    let c = right[right_edge];
+                    let d = right[(right_edge + 1) % right.len()];
+                    if segments_properly_intersect(a, b, c, d) {
+                        return Err(
+                            "Footprint sections cannot overlap; move sections to meet at edges"
+                                .to_string(),
+                        );
+                    }
+                    if collinear_overlap_length(a, b, c, d) > EDGE_EPSILON
+                        && edge_key(a, b) != edge_key(c, d)
+                    {
+                        return Err(
+                            "Adjacent footprint sections must share a complete edge".to_string()
+                        );
+                    }
+                    if point_on_segment_interior(a, c, d)
+                        || point_on_segment_interior(b, c, d)
+                        || point_on_segment_interior(c, a, b)
+                        || point_on_segment_interior(d, a, b)
+                    {
+                        return Err(
+                            "Adjacent footprint sections must share a complete edge".to_string()
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn point_strictly_inside(point: Vec2, polygon: &[Vec2]) -> bool {
+    if (0..polygon.len())
+        .any(|index| point_on_segment(point, polygon[index], polygon[(index + 1) % polygon.len()]))
+    {
+        return false;
+    }
+    let mut inside = false;
+    for index in 0..polygon.len() {
+        let current = polygon[index];
+        let next = polygon[(index + 1) % polygon.len()];
+        if (current.y > point.y) != (next.y > point.y)
+            && point.x
+                < (next.x - current.x) * (point.y - current.y) / (next.y - current.y) + current.x
+        {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+fn point_on_segment(point: Vec2, start: Vec2, end: Vec2) -> bool {
+    let segment = end - start;
+    let relative = point - start;
+    segment.perp_dot(relative).abs() <= EDGE_EPSILON
+        && relative.dot(segment) >= -EDGE_EPSILON
+        && relative.dot(segment) <= segment.length_squared() + EDGE_EPSILON
+}
+
+fn point_on_segment_interior(point: Vec2, start: Vec2, end: Vec2) -> bool {
+    point_on_segment(point, start, end)
+        && point.distance(start) > EDGE_EPSILON
+        && point.distance(end) > EDGE_EPSILON
+}
+
+fn segments_properly_intersect(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
+    let cross = |first: Vec2, second: Vec2, third: Vec2| (second - first).perp_dot(third - first);
+    let ab_c = cross(a, b, c);
+    let ab_d = cross(a, b, d);
+    let cd_a = cross(c, d, a);
+    let cd_b = cross(c, d, b);
+    ((ab_c > EDGE_EPSILON && ab_d < -EDGE_EPSILON) || (ab_c < -EDGE_EPSILON && ab_d > EDGE_EPSILON))
+        && ((cd_a > EDGE_EPSILON && cd_b < -EDGE_EPSILON)
+            || (cd_a < -EDGE_EPSILON && cd_b > EDGE_EPSILON))
+}
+
+fn collinear_overlap_length(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> f32 {
+    let ab = b - a;
+    if ab.perp_dot(c - a).abs() > EDGE_EPSILON || ab.perp_dot(d - a).abs() > EDGE_EPSILON {
+        return 0.0;
+    }
+    let axis = if ab.x.abs() >= ab.y.abs() { 0 } else { 1 };
+    let (a0, a1, c0, c1) = if axis == 0 {
+        (a.x, b.x, c.x, d.x)
+    } else {
+        (a.y, b.y, c.y, d.y)
+    };
+    (a1.max(a0).min(c1.max(c0)) - a1.min(a0).max(c1.min(c0))).max(0.0)
+}
+
+fn openings_for_edge(parameters: &BuildingParameters, edge: &PerimeterEdge) -> Vec<Opening> {
+    let mut openings = parameters
+        .doors
+        .iter()
+        .filter(|opening| {
+            opening.section_index == edge.section_index && opening.edge_index == edge.edge_index
+        })
+        .map(|opening| Opening {
+            start: opening.offset,
+            end: opening.offset + opening.width,
+            bottom: opening.floor as f32 * parameters.floor_height + opening.sill,
+            top: opening.floor as f32 * parameters.floor_height + opening.sill + opening.height,
+            window: false,
+        })
+        .collect::<Vec<_>>();
+    match parameters.windows.mode {
+        WindowMode::None => {}
+        WindowMode::Custom => openings.extend(
+            parameters
+                .windows
+                .custom
+                .iter()
+                .filter(|opening| {
+                    opening.section_index == edge.section_index
+                        && opening.edge_index == edge.edge_index
+                })
+                .map(|opening| Opening {
+                    start: opening.offset,
+                    end: opening.offset + opening.width,
+                    bottom: opening.floor as f32 * parameters.floor_height + opening.sill,
+                    top: opening.floor as f32 * parameters.floor_height
+                        + opening.sill
+                        + opening.height,
+                    window: true,
+                }),
+        ),
+        WindowMode::Regular => {
+            let spacing = parameters.windows.spacing;
+            let width = parameters.windows.width;
+            let count = if edge.length >= width {
+                (((edge.length - width) / spacing).floor() as usize + 1).min(64)
+            } else {
+                0
+            };
+            for floor in 0..parameters.floors {
+                for index in 0..count {
+                    let center =
+                        edge.length * 0.5 + (index as f32 - (count - 1) as f32 * 0.5) * spacing;
+                    let candidate = Opening {
+                        start: center - width * 0.5,
+                        end: center + width * 0.5,
+                        bottom: floor as f32 * parameters.floor_height + parameters.windows.sill,
+                        top: floor as f32 * parameters.floor_height
+                            + parameters.windows.sill
+                            + parameters.windows.height,
+                        window: true,
+                    };
+                    if !openings
+                        .iter()
+                        .any(|opening| openings_overlap(opening, &candidate))
+                    {
+                        openings.push(candidate);
+                    }
+                }
+            }
+        }
+    }
+    openings
+}
+
+fn validate_opening_overlaps(openings: &[Opening]) -> Result<(), String> {
+    for (index, opening) in openings.iter().enumerate() {
+        for other in &openings[index + 1..] {
+            if openings_overlap(opening, other) {
+                return Err("Door and window openings cannot overlap on the same wall".to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn openings_overlap(left: &Opening, right: &Opening) -> bool {
+    left.start < right.end - EDGE_EPSILON
+        && right.start < left.end - EDGE_EPSILON
+        && left.bottom < right.top - EDGE_EPSILON
+        && right.bottom < left.top - EDGE_EPSILON
+}
+
+fn add_wall(
+    builder: &mut MeshBuilder,
+    edge: &PerimeterEdge,
+    wall_height: f32,
+    openings: &[Opening],
+) {
+    let start = Vec2::from_array(edge.start);
+    let end = Vec2::from_array(edge.end);
+    let direction = (end - start).normalize_or_zero();
+    let mut horizontal = vec![0.0, edge.length];
+    for opening in openings {
+        horizontal.push(opening.start);
+        horizontal.push(opening.end);
+    }
+    horizontal.sort_by(f32::total_cmp);
+    horizontal.dedup_by(|a, b| (*a - *b).abs() <= EDGE_EPSILON);
+
+    for x_pair in horizontal.windows(2) {
+        let x0 = x_pair[0].clamp(0.0, edge.length);
+        let x1 = x_pair[1].clamp(0.0, edge.length);
+        if x1 - x0 <= EDGE_EPSILON {
+            continue;
+        }
+        let center_x = (x0 + x1) * 0.5;
+        let active_openings = openings
+            .iter()
+            .filter(|opening| center_x > opening.start && center_x < opening.end)
+            .collect::<Vec<_>>();
+        let mut vertical = vec![0.0, wall_height];
+        for opening in &active_openings {
+            vertical.push(opening.bottom);
+            vertical.push(opening.top);
+        }
+        vertical.sort_by(f32::total_cmp);
+        vertical.dedup_by(|a, b| (*a - *b).abs() <= EDGE_EPSILON);
+        for y_pair in vertical.windows(2) {
+            let y0 = y_pair[0].clamp(0.0, wall_height);
+            let y1 = y_pair[1].clamp(0.0, wall_height);
+            if y1 - y0 <= EDGE_EPSILON {
+                continue;
+            }
+            let center_y = (y0 + y1) * 0.5;
+            if active_openings.iter().any(|opening| {
+                center_x > opening.start
+                    && center_x < opening.end
+                    && center_y > opening.bottom
+                    && center_y < opening.top
+            }) {
+                continue;
+            }
+            let p0 = start + direction * x0;
+            let p1 = start + direction * x1;
+            builder.quad(
+                vec3(p0.x, y0, p0.y),
+                vec3(p1.x, y0, p1.y),
+                vec3(p1.x, y1, p1.y),
+                vec3(p0.x, y1, p0.y),
+                WALL_COLOR,
+            );
+        }
+    }
+}
+
+fn add_window_pane(builder: &mut MeshBuilder, edge: &PerimeterEdge, opening: &Opening) {
+    let start = Vec2::from_array(edge.start);
+    let end = Vec2::from_array(edge.end);
+    let direction = (end - start).normalize_or_zero();
+    let normal = vec2(direction.y, -direction.x) * 0.015;
+    let p0 = start + direction * opening.start + normal;
+    let p1 = start + direction * opening.end + normal;
+    builder.set_group("Windows");
+    builder.quad(
+        vec3(p0.x, opening.bottom + 0.02, p0.y),
+        vec3(p1.x, opening.bottom + 0.02, p1.y),
+        vec3(p1.x, opening.top - 0.02, p1.y),
+        vec3(p0.x, opening.top - 0.02, p0.y),
+        WINDOW_COLOR,
+    );
+}
+
+fn add_column(builder: &mut MeshBuilder, base: Vec3, height: f32, width: f32, style: ColumnStyle) {
+    let half = width * 0.5;
+    let corners = match style {
+        ColumnStyle::Square => vec![
+            vec2(base.x - half, base.z - half),
+            vec2(base.x + half, base.z - half),
+            vec2(base.x + half, base.z + half),
+            vec2(base.x - half, base.z + half),
+        ],
+        ColumnStyle::Round => (0..8)
+            .map(|step| {
+                let angle = std::f32::consts::TAU * step as f32 / 8.0;
+                vec2(base.x + angle.cos() * half, base.z + angle.sin() * half)
+            })
+            .collect(),
+        ColumnStyle::None => return,
+    };
+    for edge in 0..corners.len() {
+        let a = corners[edge];
+        let b = corners[(edge + 1) % corners.len()];
+        builder.quad(
+            vec3(a.x, 0.0, a.y),
+            vec3(b.x, 0.0, b.y),
+            vec3(b.x, height, b.y),
+            vec3(a.x, height, a.y),
+            COLUMN_COLOR,
+        );
+    }
+    add_horizontal_polygon(builder, &corners, height, COLUMN_COLOR);
+}
+
+fn add_horizontal_polygon(builder: &mut MeshBuilder, points: &[Vec2], y: f32, color: Color) {
+    if points.len() < 3 {
+        return;
+    }
+    let origin = points[0];
+    for index in 1..points.len() - 1 {
+        let a = points[index];
+        let b = points[index + 1];
+        builder.triangle(
+            vec3(origin.x, y, origin.y),
+            vec3(a.x, y, a.y),
+            vec3(b.x, y, b.y),
+            color,
+        );
+    }
+}
+
+fn add_roof(
+    builder: &mut MeshBuilder,
+    section: &FootprintSection,
+    points: &[Vec2],
+    wall_height: f32,
+    roof: RoofType,
+) {
+    let rise = (section.width.min(section.depth) * 0.2).clamp(0.25, 1.5);
+    match roof {
+        RoofType::Flat => add_horizontal_polygon(builder, points, wall_height + 0.08, ROOF_COLOR),
+        RoofType::Hip => add_hip_roof(builder, points, wall_height, rise),
+        RoofType::Gable if section.shape == FootprintShape::Rectangle => {
+            let local = |x: f32, z: f32| {
+                let angle = section.rotation_degrees.to_radians();
+                let (sin, cos) = angle.sin_cos();
+                vec2(section.x + x * cos - z * sin, section.z + x * sin + z * cos)
+            };
+            if section.width >= section.depth {
+                let ridge_a = local(-section.width * 0.5, 0.0);
+                let ridge_b = local(section.width * 0.5, 0.0);
+                for z in [-section.depth * 0.5, section.depth * 0.5] {
+                    let a = local(-section.width * 0.5, z);
+                    let b = local(section.width * 0.5, z);
+                    builder.quad(
+                        vec3(a.x, wall_height, a.y),
+                        vec3(b.x, wall_height, b.y),
+                        vec3(ridge_b.x, wall_height + rise, ridge_b.y),
+                        vec3(ridge_a.x, wall_height + rise, ridge_a.y),
+                        ROOF_COLOR,
+                    );
+                }
+                for x in [-section.width * 0.5, section.width * 0.5] {
+                    let a = local(x, -section.depth * 0.5);
+                    let b = local(x, section.depth * 0.5);
+                    let ridge = local(x, 0.0);
+                    builder.triangle(
+                        vec3(a.x, wall_height, a.y),
+                        vec3(b.x, wall_height, b.y),
+                        vec3(ridge.x, wall_height + rise, ridge.y),
+                        ROOF_COLOR,
+                    );
+                }
+            } else {
+                let ridge_a = local(0.0, -section.depth * 0.5);
+                let ridge_b = local(0.0, section.depth * 0.5);
+                for x in [-section.width * 0.5, section.width * 0.5] {
+                    let a = local(x, -section.depth * 0.5);
+                    let b = local(x, section.depth * 0.5);
+                    builder.quad(
+                        vec3(a.x, wall_height, a.y),
+                        vec3(b.x, wall_height, b.y),
+                        vec3(ridge_b.x, wall_height + rise, ridge_b.y),
+                        vec3(ridge_a.x, wall_height + rise, ridge_a.y),
+                        ROOF_COLOR,
+                    );
+                }
+                for z in [-section.depth * 0.5, section.depth * 0.5] {
+                    let a = local(-section.width * 0.5, z);
+                    let b = local(section.width * 0.5, z);
+                    let ridge = local(0.0, z);
+                    builder.triangle(
+                        vec3(a.x, wall_height, a.y),
+                        vec3(b.x, wall_height, b.y),
+                        vec3(ridge.x, wall_height + rise, ridge.y),
+                        ROOF_COLOR,
+                    );
+                }
+            }
+        }
+        RoofType::Gable => add_hip_roof(builder, points, wall_height, rise),
+    }
+}
+
+fn add_hip_roof(builder: &mut MeshBuilder, points: &[Vec2], wall_height: f32, rise: f32) {
+    let center = points.iter().copied().sum::<Vec2>() / points.len() as f32;
+    let peak = vec3(center.x, wall_height + rise, center.y);
+    for edge in 0..points.len() {
+        let a = points[edge];
+        let b = points[(edge + 1) % points.len()];
+        builder.triangle(
+            vec3(a.x, wall_height, a.y),
+            vec3(b.x, wall_height, b.y),
+            peak,
+            ROOF_COLOR,
+        );
+    }
+}
+
+fn vec2(x: f32, y: f32) -> Vec2 {
+    Vec2::new(x, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_square_footprints_load_as_rectangles() {
+        let section: FootprintSection = serde_json::from_str(r#"{"shape":"square"}"#).unwrap();
+        assert_eq!(section.shape, FootprintShape::Rectangle);
+    }
+
+    #[test]
+    fn generates_all_supported_footprint_shapes() {
+        for shape in [
+            FootprintShape::Rectangle,
+            FootprintShape::Triangle,
+            FootprintShape::Hexagon,
+        ] {
+            let parameters = BuildingParameters {
+                sections: vec![FootprintSection {
+                    shape,
+                    width: 6.0,
+                    depth: 4.0,
+                    ..FootprintSection::default()
+                }],
+                ..BuildingParameters::default()
+            };
+            let generated = generate_building(&parameters).unwrap();
+            assert!(!generated.mesh.vertices.is_empty());
+            assert!(generated.mesh.face_count() > 0);
+        }
+    }
+
+    #[test]
+    fn adjacent_matching_edges_are_removed_from_the_perimeter() {
+        let parameters = BuildingParameters {
+            sections: vec![
+                FootprintSection {
+                    shape: FootprintShape::Rectangle,
+                    x: -2.0,
+                    width: 4.0,
+                    depth: 4.0,
+                    ..FootprintSection::default()
+                },
+                FootprintSection {
+                    shape: FootprintShape::Rectangle,
+                    x: 2.0,
+                    width: 4.0,
+                    depth: 4.0,
+                    ..FootprintSection::default()
+                },
+            ],
+            windows: WindowSettings {
+                mode: WindowMode::None,
+                ..WindowSettings::default()
+            },
+            ..BuildingParameters::default()
+        };
+        let edges = perimeter_edges(&parameters).unwrap();
+        assert_eq!(edges.len(), 6);
+        assert!(edges.iter().all(|edge| edge.length == 4.0));
+    }
+
+    #[test]
+    fn overlapping_sections_and_partial_edge_contacts_are_rejected() {
+        let overlap = BuildingParameters {
+            sections: vec![
+                FootprintSection {
+                    x: 0.0,
+                    ..FootprintSection::default()
+                },
+                FootprintSection {
+                    x: 1.0,
+                    ..FootprintSection::default()
+                },
+            ],
+            ..BuildingParameters::default()
+        };
+        assert!(validate_building_parameters(&overlap).is_err());
+
+        let partial_edge = BuildingParameters {
+            sections: vec![
+                FootprintSection {
+                    x: -2.0,
+                    width: 4.0,
+                    depth: 4.0,
+                    ..FootprintSection::default()
+                },
+                FootprintSection {
+                    x: 2.0,
+                    z: 1.0,
+                    width: 4.0,
+                    depth: 2.0,
+                    shape: FootprintShape::Rectangle,
+                    ..FootprintSection::default()
+                },
+            ],
+            windows: WindowSettings {
+                mode: WindowMode::None,
+                ..WindowSettings::default()
+            },
+            ..BuildingParameters::default()
+        };
+        assert!(validate_building_parameters(&partial_edge).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_openings_and_dimensions() {
+        let mut parameters = BuildingParameters::default();
+        parameters.windows.custom.push(FacadeOpening {
+            section_index: 0,
+            edge_index: 0,
+            floor: 0,
+            offset: 3.5,
+            width: 1.0,
+            height: 1.0,
+            sill: 0.5,
+        });
+        assert!(validate_building_parameters(&parameters).is_err());
+
+        parameters.windows.custom.clear();
+        parameters.sections[0].width = f32::NAN;
+        assert!(validate_building_parameters(&parameters).is_err());
+    }
+
+    #[test]
+    fn generated_mesh_preserves_roof_opening_and_column_choices() {
+        let mut parameters = BuildingParameters {
+            floors: 2,
+            roof: RoofType::Gable,
+            columns: ColumnStyle::Round,
+            windows: WindowSettings {
+                mode: WindowMode::None,
+                ..WindowSettings::default()
+            },
+            ..BuildingParameters::default()
+        };
+        parameters.doors.push(FacadeOpening {
+            section_index: 0,
+            edge_index: 0,
+            floor: 0,
+            offset: 1.5,
+            width: 1.0,
+            height: 2.0,
+            sill: 0.0,
+        });
+        let generated = generate_building(&parameters).unwrap();
+        assert!(generated.mesh.face_count() > 40);
+        assert_eq!(
+            generated.metadata.face_names.len(),
+            generated.mesh.face_count()
+        );
+    }
+
+    #[test]
+    fn custom_windows_are_added_only_at_the_selected_facade() {
+        let mut parameters = BuildingParameters {
+            windows: WindowSettings {
+                mode: WindowMode::Custom,
+                ..WindowSettings::default()
+            },
+            ..BuildingParameters::default()
+        };
+        parameters.windows.custom.push(FacadeOpening {
+            section_index: 0,
+            edge_index: 0,
+            floor: 0,
+            offset: 1.0,
+            width: 1.0,
+            height: 1.0,
+            sill: 1.0,
+        });
+        let generated = generate_building(&parameters).unwrap();
+        assert!(
+            generated
+                .metadata
+                .groups
+                .iter()
+                .any(|group| group.name == "Windows")
+        );
+    }
+
+    #[test]
+    fn regular_windows_are_spaced_and_clear_of_doors() {
+        let mut parameters = BuildingParameters::default();
+        parameters.doors.push(FacadeOpening {
+            section_index: 0,
+            edge_index: 0,
+            floor: 0,
+            offset: 1.4,
+            width: 1.2,
+            height: 2.1,
+            sill: 0.0,
+        });
+        let generated = generate_building(&parameters).unwrap();
+        let windows = generated
+            .metadata
+            .groups
+            .iter()
+            .find(|group| group.name == "Windows")
+            .unwrap();
+        assert!(!windows.faces.is_empty());
+    }
+
+    #[test]
+    fn regular_windows_repeat_across_each_floor() {
+        let parameters = BuildingParameters {
+            floors: 16,
+            ..BuildingParameters::default()
+        };
+        let generated = generate_building(&parameters).unwrap();
+        let window_faces = generated
+            .metadata
+            .groups
+            .iter()
+            .find(|group| group.name == "Windows")
+            .unwrap()
+            .faces
+            .len();
+        assert_eq!(window_faces, 16 * 8 * 2);
+    }
+
+    #[test]
+    fn generated_asset_saves_mesh_metadata_and_reopenable_settings() {
+        let directory = std::env::temp_dir().join(format!(
+            "gridgame-building-generator-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        let parameters = BuildingParameters::default();
+        let generated = generate_building(&parameters).unwrap();
+        let path =
+            save_generated_building_asset_at(&directory, "Small Building", &generated, &parameters)
+                .unwrap();
+        assert!(path.exists());
+        assert!(path.with_extension("cad.json").exists());
+        assert_eq!(
+            load_generator_settings(&path).unwrap(),
+            Some(parameters.clone())
+        );
+        assert!(
+            save_generated_building_asset_at(&directory, "Small Building", &generated, &parameters)
+                .is_err()
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn asset_names_reject_empty_and_long_names() {
+        assert!(asset_slug("   ").is_err());
+        assert!(asset_slug(&"a".repeat(65)).is_err());
+        assert_eq!(asset_slug("My Building 2").unwrap(), "my_building_2");
+    }
+}

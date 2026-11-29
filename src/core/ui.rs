@@ -1,15 +1,45 @@
 use macroquad::prelude::*;
+use std::cell::Cell;
 
-use crate::core::{Axial, RuntimeColors, draw_hex_filled, draw_hex_outline};
+use crate::core::{RuntimeColors, draw_hex_filled, draw_hex_outline};
 
 mod editor;
 mod palette;
+mod window;
 
 pub use editor::{
     UiValueStepperLayout, UiValueStepperStyle, draw_editor_action_button, draw_editor_list_row,
     draw_value_stepper_row,
 };
 pub use palette::*;
+pub use window::{
+    ConfirmAction, ConfirmDialog, ConfirmDialogConfig, WINDOW_TITLE_HEIGHT, WindowContent,
+    WindowFrame, WindowRouting, WindowStack, centered_modal_rect, draw_modal_shell, draw_window,
+    draw_window_shell, window_style,
+};
+
+thread_local! {
+    static UI_CLICKS_ENABLED: Cell<bool> = const { Cell::new(true) };
+}
+
+pub(crate) fn ui_clicks_enabled() -> bool {
+    UI_CLICKS_ENABLED.with(Cell::get)
+}
+
+pub struct UiClickScope(bool);
+
+impl UiClickScope {
+    pub fn new(enabled: bool) -> Self {
+        let previous = UI_CLICKS_ENABLED.with(|current| current.replace(enabled));
+        Self(previous)
+    }
+}
+
+impl Drop for UiClickScope {
+    fn drop(&mut self) {
+        UI_CLICKS_ENABLED.with(|current| current.set(self.0));
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct UiButtonColors {
@@ -161,30 +191,9 @@ pub(super) fn draw_control_background(
     );
     draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, line_thickness, border);
     (
-        hovered && is_mouse_button_pressed(MouseButton::Left),
+        hovered && ui_clicks_enabled() && is_mouse_button_pressed(MouseButton::Left),
         hovered,
     )
-}
-
-// Window frame styling options.
-#[derive(Clone, Copy, Debug)]
-pub struct WindowStyle {
-    pub bg: Color,
-    pub border: Color,
-    pub title: Color,
-    pub title_bg: Color,
-}
-
-// Simple window state for UI popups.
-#[derive(Clone, Debug)]
-pub struct WindowState {
-    pub title: String,
-    pub rect: Rect,
-    pub open: bool,
-    pub target: Option<Axial>,
-    pub dragging: bool,
-    pub drag_offset: Vec2,
-    pub show_units: bool,
 }
 
 // UI result from a panel template.
@@ -201,28 +210,6 @@ pub struct BuildPanelResult<T: Copy> {
     pub toggled: bool,
     pub clicked_option: Option<Option<T>>,
     pub hovered_tip: Option<&'static str>,
-}
-
-pub const WINDOW_TITLE_HEIGHT: f32 = 28.0;
-
-// Title bar rectangle for a window.
-pub fn window_title_rect(state: &WindowState) -> Rect {
-    Rect::new(
-        state.rect.x,
-        state.rect.y,
-        state.rect.w,
-        WINDOW_TITLE_HEIGHT,
-    )
-}
-
-// Close button rectangle for a window.
-pub fn window_close_rect(state: &WindowState) -> Rect {
-    Rect::new(
-        state.rect.x + state.rect.w - 24.0,
-        state.rect.y + 4.0,
-        18.0,
-        18.0,
-    )
 }
 
 // Draw a simple UI button and return (clicked, hovered).
@@ -526,65 +513,4 @@ pub fn draw_build_panel<T: Copy + PartialEq>(
         clicked_option,
         hovered_tip,
     }
-}
-
-// Draw a basic window frame. Returns true if close clicked.
-pub fn draw_window(
-    state: &WindowState,
-    style: WindowStyle,
-    font_title: f32,
-    line_thickness: f32,
-    mouse: Vec2,
-) -> bool {
-    if !state.open {
-        return false;
-    }
-    draw_rectangle(
-        state.rect.x,
-        state.rect.y,
-        state.rect.w,
-        state.rect.h,
-        style.bg,
-    );
-    draw_rectangle_lines(
-        state.rect.x,
-        state.rect.y,
-        state.rect.w,
-        state.rect.h,
-        line_thickness.max(1.0),
-        style.border,
-    );
-
-    let title_rect = window_title_rect(state);
-    draw_rectangle(
-        title_rect.x,
-        title_rect.y,
-        title_rect.w,
-        title_rect.h,
-        style.title_bg,
-    );
-    draw_text(
-        &state.title,
-        state.rect.x + 8.0,
-        state.rect.y + WINDOW_TITLE_HEIGHT - 8.0,
-        font_title,
-        style.title,
-    );
-
-    let close_rect = window_close_rect(state);
-    draw_rectangle(
-        close_rect.x,
-        close_rect.y,
-        close_rect.w,
-        close_rect.h,
-        style.border,
-    );
-    draw_text(
-        "x",
-        close_rect.x + 5.0,
-        close_rect.y + 14.0,
-        font_title,
-        style.title,
-    );
-    close_rect.contains(mouse) && is_mouse_button_pressed(MouseButton::Left)
 }

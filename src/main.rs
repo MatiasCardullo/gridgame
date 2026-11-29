@@ -8,7 +8,7 @@ use macroquad::prelude::*;
 mod core;
 mod scenes;
 use core::object_assets::ObjectCatalog;
-use core::ui::{UiButtonColors, WindowState};
+use core::ui::UiButtonColors;
 use core::{
     Axial, ConfigData, FrameContext, MachineBlockType, PlacedBlock, Scene, TileData, Unit,
     load_config, save_config,
@@ -41,24 +41,7 @@ async fn main() {
     let mut template_selected: Option<MachineBlockType> = Some(MachineBlockType::ConveyorBelt);
     let mut placement_rotation: u8 = 0;
     let mut panel_collapsed = false;
-    let mut block_window = WindowState {
-        title: String::new(),
-        rect: Rect::new(40.0, 120.0, 220.0, 120.0),
-        open: false,
-        target: None,
-        dragging: false,
-        drag_offset: Vec2::ZERO,
-        show_units: false,
-    };
-    let mut confirm_window = WindowState {
-        title: String::new(),
-        rect: Rect::new(40.0, 120.0, 240.0, 120.0),
-        open: false,
-        target: None,
-        dragging: false,
-        drag_offset: Vec2::ZERO,
-        show_units: false,
-    };
+    let mut build_template_windows = scenes::build_template::BuildTemplateWindowState::default();
     let mut units: Vec<Unit> = Vec::new();
     let mut object_catalog = ObjectCatalog::load();
     let mut cad_state = scenes::cad::CadSceneState::default();
@@ -234,8 +217,7 @@ async fn main() {
                         &mut template_selected,
                         &mut placement_rotation,
                         &mut panel_collapsed,
-                        &mut block_window,
-                        &mut confirm_window,
+                        &mut build_template_windows,
                         &mut scene,
                         &config,
                         &colors_rt,

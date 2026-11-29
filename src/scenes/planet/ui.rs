@@ -155,7 +155,7 @@ pub(super) fn info_window_height_for_building(
             } else {
                 content_height += 18.0 + 18.0 + 22.0;
                 content_height += 34.0 + 34.0 + 30.0;
-                if state.info_window.show_units {
+                if state.info_show_units {
                     let visible_units = visible_owned_unit_count(&state.units, cell_index) as f32;
                     let extra_lines = extra_owned_unit_line_count(&state.units, cell_index) as f32;
                     content_height += 18.0 + 18.0 * visible_units + 18.0 * extra_lines;
@@ -169,7 +169,7 @@ pub(super) fn info_window_height_for_building(
                 content_height += 24.0 + 24.0 + 28.0;
                 content_height += 18.0 + 18.0 + 22.0;
                 content_height += 34.0 + 34.0 + 30.0;
-                if state.info_window.show_units {
+                if state.info_show_units {
                     let visible_units = visible_owned_unit_count(&state.units, cell_index) as f32;
                     let extra_lines = extra_owned_unit_line_count(&state.units, cell_index) as f32;
                     content_height += 18.0 + 18.0 * visible_units + 18.0 * extra_lines;
@@ -208,7 +208,7 @@ pub(super) fn sync_info_window_layout(state: &mut PlanetState) {
         building.kind,
         PlanetBuildingKind::Logistics | PlanetBuildingKind::Builder | PlanetBuildingKind::SpacePod
     ) {
-        state.info_window.show_units = false;
+        state.info_show_units = false;
     }
     state.info_window.rect.h = info_window_height_for_building(state, cell_index, building);
 }

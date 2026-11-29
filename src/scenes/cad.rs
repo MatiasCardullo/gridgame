@@ -14,6 +14,7 @@ use crate::core::object_assets::{
     FaceGroupProgram, FaceMetadata, MeshPrimitive, ObjectCatalog, ObjectCategory, ObjectId,
     PlacementProfile, RadialNeighborState, building_model_scale_for_cell, mesh_center_and_scale,
 };
+use crate::core::ui::{centered_modal_rect, draw_modal_shell, draw_panel_frame};
 use crate::core::{FrameContext, Scene};
 
 mod transform;
@@ -2125,19 +2126,10 @@ fn draw_paint_panel(
         return;
     }
     let paint_panel = panel;
-    draw_rectangle(
-        paint_panel.x,
-        paint_panel.y,
-        paint_panel.w,
-        paint_panel.h,
-        ctx.colors_rt.panel_bg,
-    );
-    draw_rectangle_lines(
-        paint_panel.x,
-        paint_panel.y,
-        paint_panel.w,
-        paint_panel.h,
+    draw_panel_frame(
+        paint_panel,
         1.5,
+        ctx.colors_rt.panel_bg,
         ctx.colors_rt.panel_border,
     );
     draw_text(
@@ -2200,19 +2192,10 @@ fn draw_paint_panel(
         }
     }
     let input = Rect::new(paint_panel.x + 12.0, paint_panel.y + 108.0, 166.0, 24.0);
-    draw_rectangle(
-        input.x,
-        input.y,
-        input.w,
-        input.h,
-        ctx.colors_rt.button_base,
-    );
-    draw_rectangle_lines(
-        input.x,
-        input.y,
-        input.w,
-        input.h,
+    draw_panel_frame(
+        input,
         1.5,
+        ctx.colors_rt.button_base,
         ctx.colors_rt.panel_border,
     );
     draw_text(
@@ -2248,13 +2231,10 @@ fn draw_view_controls(
     radial_pivot: Option<[f32; 3]>,
     triangle_building: bool,
 ) {
-    draw_rectangle(panel.x, panel.y, panel.w, panel.h, ctx.colors_rt.panel_bg);
-    draw_rectangle_lines(
-        panel.x,
-        panel.y,
-        panel.w,
-        panel.h,
+    draw_panel_frame(
+        panel,
         1.0,
+        ctx.colors_rt.panel_bg,
         ctx.colors_rt.panel_border,
     );
     let mut y = panel.y + 22.0;
@@ -3928,28 +3908,8 @@ fn draw_group_config_dialog(
     let Some(mut dialog) = state.group_config_dialog else {
         return;
     };
-    draw_rectangle(
-        0.0,
-        0.0,
-        screen_width(),
-        screen_height(),
-        Color::from_rgba(0, 0, 0, 190),
-    );
-    let modal = Rect::new(
-        (screen_width() - 460.0) * 0.5,
-        (screen_height() - 330.0) * 0.5,
-        460.0,
-        330.0,
-    );
-    draw_rectangle(modal.x, modal.y, modal.w, modal.h, ctx.colors_rt.panel_bg);
-    draw_rectangle_lines(
-        modal.x,
-        modal.y,
-        modal.w,
-        modal.h,
-        1.5,
-        ctx.colors_rt.panel_border,
-    );
+    let modal = centered_modal_rect(vec2(460.0, 330.0));
+    draw_modal_shell(modal, &ctx.colors_rt);
     let group_name = selected_metadata(catalog, state)
         .and_then(|metadata| metadata.group(dialog.group_id))
         .map(|group| group.name.as_str())
@@ -4576,6 +4536,7 @@ pub fn run(
         || state.group_config_dialog.is_some()
         || state.primitive_placement.is_some()
         || state.building_generator_open;
+    let mut rename_dialog_open = state.rename_dialog.is_some();
     if state.building_generator_open && state.building_asset_name_focused {
         while let Some(character) = get_char_pressed() {
             if character.is_ascii_alphanumeric()
@@ -4784,7 +4745,6 @@ pub fn run(
             }
         }
     }
-    let rename_dialog_open = state.rename_dialog.is_some();
     if state.editing && !modal_open && !rename_dialog_open {
         let control_down = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         if control_down && is_key_pressed(KeyCode::Z) {
@@ -5298,6 +5258,7 @@ pub fn run(
             };
             if let Some((target, text)) = target {
                 state.rename_dialog = Some(RenameDialog { target, text });
+                rename_dialog_open = true;
                 state.error = None;
             } else {
                 state.error = Some("Select one face or one group to rename".to_string());
@@ -6187,19 +6148,10 @@ pub fn run(
         }
     }
 
-    draw_rectangle(
-        sidebar.x,
-        sidebar.y,
-        sidebar.w,
-        sidebar.h,
-        ctx.colors_rt.panel_bg,
-    );
-    draw_rectangle_lines(
-        sidebar.x,
-        sidebar.y,
-        sidebar.w,
-        sidebar.h,
+    draw_panel_frame(
+        sidebar,
         1.0,
+        ctx.colors_rt.panel_bg,
         ctx.colors_rt.panel_border,
     );
     let title = selected_entry(catalog, state.selected)
@@ -6443,20 +6395,21 @@ pub fn run(
         metadata.and_then(|metadata| metadata.radial_pivot),
         selected_is_triangle_building(catalog, state),
     );
-    draw_object_snap_panel(ctx, view_panel, state);
-    draw_paint_panel(ctx, paint_panel, state, catalog);
+    if !modal_open && !rename_dialog_open {
+        draw_object_snap_panel(ctx, view_panel, state);
+        draw_paint_panel(ctx, paint_panel, state, catalog);
+    }
 
     draw_group_config_dialog(ctx, catalog, state);
-    draw_numeric_transform_panel(ctx, catalog, state);
-    if operation_panel_open {
+    if !modal_open && !rename_dialog_open {
+        draw_numeric_transform_panel(ctx, catalog, state);
+    }
+    if operation_panel_open && !modal_open && !rename_dialog_open {
         let panel = operation_value_panel_rect(viewport);
-        draw_rectangle(panel.x, panel.y, panel.w, panel.h, ctx.colors_rt.panel_bg);
-        draw_rectangle_lines(
-            panel.x,
-            panel.y,
-            panel.w,
-            panel.h,
+        draw_panel_frame(
+            panel,
             1.0,
+            ctx.colors_rt.panel_bg,
             ctx.colors_rt.panel_border,
         );
         draw_text(
@@ -6471,19 +6424,10 @@ pub fn run(
             ctx.colors_rt.text_primary,
         );
         let input = operation_value_input_rect(viewport);
-        draw_rectangle(
-            input.x,
-            input.y,
-            input.w,
-            input.h,
-            ctx.colors_rt.button_base,
-        );
-        draw_rectangle_lines(
-            input.x,
-            input.y,
-            input.w,
-            input.h,
+        draw_panel_frame(
+            input,
             1.0,
+            ctx.colors_rt.button_base,
             if state.operation_value_focused {
                 ctx.colors_rt.text_primary
             } else {
@@ -6516,28 +6460,8 @@ pub fn run(
     }
 
     if let Some(dialog) = &state.rename_dialog {
-        draw_rectangle(
-            0.0,
-            0.0,
-            screen_width(),
-            screen_height(),
-            Color::from_rgba(0, 0, 0, 190),
-        );
-        let modal = Rect::new(
-            (screen_width() - 420.0) * 0.5,
-            (screen_height() - 190.0) * 0.5,
-            420.0,
-            190.0,
-        );
-        draw_rectangle(modal.x, modal.y, modal.w, modal.h, ctx.colors_rt.panel_bg);
-        draw_rectangle_lines(
-            modal.x,
-            modal.y,
-            modal.w,
-            modal.h,
-            1.5,
-            ctx.colors_rt.panel_border,
-        );
+        let modal = centered_modal_rect(vec2(420.0, 190.0));
+        draw_modal_shell(modal, &ctx.colors_rt);
         draw_text(
             "Rename face or group",
             modal.x + 22.0,
@@ -6546,19 +6470,10 @@ pub fn run(
             ctx.colors_rt.text_primary,
         );
         let input = Rect::new(modal.x + 20.0, modal.y + 58.0, modal.w - 40.0, 36.0);
-        draw_rectangle(
-            input.x,
-            input.y,
-            input.w,
-            input.h,
-            ctx.colors_rt.button_base,
-        );
-        draw_rectangle_lines(
-            input.x,
-            input.y,
-            input.w,
-            input.h,
+        draw_panel_frame(
+            input,
             1.0,
+            ctx.colors_rt.button_base,
             ctx.colors_rt.button_border,
         );
         draw_text(
@@ -6598,28 +6513,8 @@ pub fn run(
         }
     }
     if state.exit_confirmation_open {
-        draw_rectangle(
-            0.0,
-            0.0,
-            screen_width(),
-            screen_height(),
-            Color::from_rgba(0, 0, 0, 190),
-        );
-        let modal = Rect::new(
-            (screen_width() - 390.0) * 0.5,
-            (screen_height() - 184.0) * 0.5,
-            390.0,
-            184.0,
-        );
-        draw_rectangle(modal.x, modal.y, modal.w, modal.h, ctx.colors_rt.panel_bg);
-        draw_rectangle_lines(
-            modal.x,
-            modal.y,
-            modal.w,
-            modal.h,
-            1.5,
-            ctx.colors_rt.panel_border,
-        );
+        let modal = centered_modal_rect(vec2(390.0, 184.0));
+        draw_modal_shell(modal, &ctx.colors_rt);
         draw_text(
             "Save changes before closing the editor?",
             modal.x + 24.0,

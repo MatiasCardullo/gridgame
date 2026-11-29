@@ -21,7 +21,7 @@ use crate::core::debug::{
     format_log_timestamp, planet_perf_log,
 };
 use crate::core::map_common::{
-    MapOutline, build_panel_layout, handle_window_drag, in_bounds, is_ui_capturing,
+    MapOutline, build_panel_layout, in_bounds, is_ui_capturing, route_windows,
 };
 use crate::core::object_assets::{
     BUILDING_CELL_FILL_RATIO, EditableMesh, NORMALIZED_MODEL_EXTENT, ObjectCatalog, ObjectId,
@@ -55,8 +55,9 @@ use crate::core::planet_units::{
     update_units_and_construction,
 };
 use crate::core::ui::{
-    WINDOW_TITLE_HEIGHT, WindowState, WindowStyle, draw_build_panel, draw_tooltip, draw_window,
-    ui_button, ui_checkbox,
+    ConfirmDialogConfig, UiClickScope, WINDOW_TITLE_HEIGHT, WindowFrame, WindowStack,
+    draw_build_panel, draw_tooltip, draw_window, draw_window_shell, ui_button, ui_checkbox,
+    window_style,
 };
 use crate::core::{Axial, FrameContext, MachineBlock, MachineBlockType, Scene, axial_neighbors};
 use crate::core::{BaseInteriorState, tick_base_interior};
@@ -1185,12 +1186,13 @@ pub struct PlanetState {
     node_pick: Option<UnitNodePick>,
     mine_progress: HashMap<BuildingSlot, f32>,
     min_cell_edge_dist_unit: f32,
-    info_window: WindowState,
+    info_window: WindowFrame,
     info_target_cell: Option<u32>,
     info_target_triangle: u8,
+    info_show_units: bool,
     editing_base_cell: Option<u32>,
     interior_pick_mode: Option<InteriorPickMode>,
-    confirm_window: WindowState,
+    confirm_window: WindowFrame,
     confirm_target_cell: Option<u32>,
     confirm_target_triangle: u8,
     confirm_target_network: Option<u32>,
@@ -2221,27 +2223,16 @@ impl PlanetState {
             node_pick: None,
             mine_progress: HashMap::new(),
             min_cell_edge_dist_unit: 0.010,
-            info_window: WindowState {
-                title: String::new(),
-                rect: Rect::new(40.0, 120.0, 260.0, 170.0),
-                open: false,
-                target: None,
-                dragging: false,
-                drag_offset: Vec2::ZERO,
-                show_units: false,
-            },
+            info_window: WindowFrame::new("", Rect::new(40.0, 120.0, 260.0, 170.0)),
             info_target_cell: None,
             info_target_triangle: 0,
+            info_show_units: false,
             editing_base_cell: None,
             interior_pick_mode: None,
-            confirm_window: WindowState {
-                title: "Confirm".to_string(),
-                rect: Rect::new(40.0, 120.0, 250.0, 120.0),
-                open: false,
-                target: None,
-                dragging: false,
-                drag_offset: Vec2::ZERO,
-                show_units: false,
+            confirm_window: {
+                let mut frame = WindowFrame::new("Confirm", Rect::new(40.0, 120.0, 250.0, 120.0));
+                frame.modal = true;
+                frame
             },
             confirm_target_cell: None,
             confirm_target_triangle: 0,
@@ -5304,7 +5295,20 @@ pub fn run(
     greek_font: Option<&Font>,
     assets: &ObjectCatalog,
 ) {
-    if is_key_pressed(KeyCode::Escape) {
+    let mut window_stack = WindowStack::default();
+    let routing = route_windows(
+        &mut window_stack,
+        &mut [&mut state.info_window, &mut state.confirm_window],
+        ctx,
+    );
+    if routing.closed_index == Some(0) {
+        state.info_target_cell = None;
+        state.info_show_units = false;
+    } else if routing.closed_index == Some(1) {
+        state.confirm_target_cell = None;
+        state.confirm_target_network = None;
+    }
+    if !routing.modal_capture && is_key_pressed(KeyCode::Escape) {
         state.save_gameplay_state();
         *scene = Scene::MainMenu;
         return;
@@ -5397,10 +5401,10 @@ pub fn run(
 
     let mouse = vec2(mouse_position().0, mouse_position().1);
     let was_debug_camera_enabled = state.debug_camera.enabled;
-    if is_key_pressed(KeyCode::F6) {
+    if !routing.modal_capture && is_key_pressed(KeyCode::F6) {
         state.debug_camera.enabled = !state.debug_camera.enabled;
     }
-    if is_key_pressed(KeyCode::F7) {
+    if !routing.modal_capture && is_key_pressed(KeyCode::F7) {
         state.debug_camera.show_original_frustum = !state.debug_camera.show_original_frustum;
     }
 
@@ -5441,7 +5445,8 @@ pub fn run(
         state.debug_camera.looking = false;
     }
 
-    if !state.debug_camera.enabled && is_mouse_button_down(MouseButton::Middle) {
+    if !routing.captured && !state.debug_camera.enabled && is_mouse_button_down(MouseButton::Middle)
+    {
         if !state.dragging {
             state.dragging = true;
             state.last_mouse = mouse;
@@ -5486,44 +5491,50 @@ pub fn run(
     }
 
     let frame_time = get_frame_time();
-    if is_key_pressed(KeyCode::Key1) {
+    if !routing.modal_capture && is_key_pressed(KeyCode::Key1) {
         state.selected_build_tool = None;
     }
-    if is_key_pressed(KeyCode::Key2) {
+    if !routing.modal_capture && is_key_pressed(KeyCode::Key2) {
         state.selected_build_tool = Some(PlanetTool::Building(PlanetBuildingKind::Municipality));
     }
-    if is_key_pressed(KeyCode::Key3) {
+    if !routing.modal_capture && is_key_pressed(KeyCode::Key3) {
         state.selected_build_tool = Some(PlanetTool::Building(PlanetBuildingKind::Builder));
     }
-    if is_key_pressed(KeyCode::Key4) {
+    if !routing.modal_capture && is_key_pressed(KeyCode::Key4) {
         state.selected_build_tool = Some(PlanetTool::Building(PlanetBuildingKind::Housing));
     }
-    if is_key_pressed(KeyCode::Key5) {
+    if !routing.modal_capture && is_key_pressed(KeyCode::Key5) {
         state.selected_build_tool = Some(PlanetTool::Building(PlanetBuildingKind::Factory));
     }
-    if is_key_pressed(KeyCode::Key6) {
+    if !routing.modal_capture && is_key_pressed(KeyCode::Key6) {
         state.selected_build_tool = Some(PlanetTool::Building(PlanetBuildingKind::Mine));
     }
-    if is_key_pressed(KeyCode::Key7) {
+    if !routing.modal_capture && is_key_pressed(KeyCode::Key7) {
         state.selected_build_tool = Some(PlanetTool::Building(PlanetBuildingKind::Warehouse));
     }
-    if is_key_pressed(KeyCode::Key8) {
+    if !routing.modal_capture && is_key_pressed(KeyCode::Key8) {
         state.selected_build_tool = Some(PlanetTool::Building(PlanetBuildingKind::Refuel));
     }
-    if is_key_pressed(KeyCode::Key9) {
+    if !routing.modal_capture && is_key_pressed(KeyCode::Key9) {
         state.selected_build_tool = Some(PlanetTool::Building(PlanetBuildingKind::Logistics));
     }
-    if is_key_pressed(KeyCode::Key0) {
+    if !routing.modal_capture && is_key_pressed(KeyCode::Key0) {
         state.selected_build_tool = Some(PlanetTool::RouteLine);
     }
-    if is_key_pressed(KeyCode::T) && state.selected_build_tool == Some(PlanetTool::RouteLine) {
+    if !routing.modal_capture
+        && is_key_pressed(KeyCode::T)
+        && state.selected_build_tool == Some(PlanetTool::RouteLine)
+    {
         state.selected_network_kind = match state.selected_network_kind {
             NetworkKind::Route => NetworkKind::RailTrack,
             NetworkKind::RailTrack => NetworkKind::Route,
         };
         state.network_chain_start = None;
     }
-    if is_key_pressed(KeyCode::Enter) && state.selected_build_tool == Some(PlanetTool::RouteLine) {
+    if !routing.modal_capture
+        && is_key_pressed(KeyCode::Enter)
+        && state.selected_build_tool == Some(PlanetTool::RouteLine)
+    {
         state.network_chain_start = None;
     }
     if state.selected_build_tool != Some(PlanetTool::RouteLine) {
@@ -5535,16 +5546,16 @@ pub fn run(
 
     let mut yaw_input = 0.0;
     let mut pitch_input = 0.0;
-    if is_key_down(KeyCode::Left) {
+    if !routing.modal_capture && is_key_down(KeyCode::Left) {
         yaw_input -= 1.0;
     }
-    if is_key_down(KeyCode::Right) {
+    if !routing.modal_capture && is_key_down(KeyCode::Right) {
         yaw_input += 1.0;
     }
-    if is_key_down(KeyCode::Up) {
+    if !routing.modal_capture && is_key_down(KeyCode::Up) {
         pitch_input += 1.0;
     }
-    if is_key_down(KeyCode::Down) {
+    if !routing.modal_capture && is_key_down(KeyCode::Down) {
         pitch_input -= 1.0;
     }
     if !state.debug_camera.enabled && (yaw_input != 0.0 || pitch_input != 0.0) {
@@ -5582,7 +5593,8 @@ pub fn run(
         }
     }
 
-    let (_wx, wy) = mouse_wheel();
+    let (_wx, wheel_y) = mouse_wheel();
+    let wy = if routing.captured { 0.0 } else { wheel_y };
     if !state.debug_camera.enabled && state.focus_cell.is_some() {
         if state.focus_blend_target > 0.5 && wy.abs() > 0.001 {
             let next_focus_distance =
@@ -5750,7 +5762,7 @@ pub fn run(
         z_far: 200.0,
         ..Default::default()
     };
-    if state.debug_camera.enabled {
+    if state.debug_camera.enabled && !routing.modal_capture {
         update_debug_camera_rig(&mut state.debug_camera, frame_time, mouse);
     }
     let active_camera = if state.debug_camera.enabled {
@@ -5928,12 +5940,7 @@ pub fn run(
     ];
     let panel_layout = build_panel_layout(panel_buttons.len(), state.panel_collapsed);
     sync_info_window_layout(state);
-    let ui_capturing = is_ui_capturing(
-        panel_layout.rect,
-        &state.info_window,
-        &state.confirm_window,
-        mouse,
-    );
+    let ui_capturing = is_ui_capturing(panel_layout.rect, routing, mouse);
     let hovered_network_id = if should_hit_test_network_segments(
         state.selected_build_tool,
         is_mouse_button_pressed(MouseButton::Right),
@@ -6016,7 +6023,7 @@ pub fn run(
                     state.info_window.open = true;
                     state.info_target_cell = Some(cell_index);
                     state.info_target_triangle = hovered_triangle_index;
-                    state.info_window.show_units = false;
+                    state.info_show_units = false;
                 }
             }
         } else if let Some(face_index) = hovered_subface {
@@ -6198,7 +6205,7 @@ pub fn run(
             }
         }
     }
-    if !state.debug_camera.enabled && is_key_pressed(KeyCode::Delete) {
+    if !routing.modal_capture && !state.debug_camera.enabled && is_key_pressed(KeyCode::Delete) {
         if let Some(network_id) = state.selected_network_id.or(hovered_network_id) {
             if state.remove_network(network_id) {
                 state.selected_network_id = None;
@@ -6207,7 +6214,8 @@ pub fn run(
             let _ = state.remove_building(cell_index, hovered_triangle_index);
         }
     }
-    if !state.debug_camera.enabled
+    if !routing.modal_capture
+        && !state.debug_camera.enabled
         && is_key_pressed(KeyCode::Backspace)
         && let Some(network_id) = state.selected_network_id.or(hovered_network_id)
     {
@@ -6217,7 +6225,7 @@ pub fn run(
         state.confirm_target_cell = None;
         state.confirm_target_network = Some(network_id);
     }
-    if is_key_pressed(KeyCode::P) {
+    if !routing.modal_capture && is_key_pressed(KeyCode::P) {
         save_test_triangle_hex_grid_png(
             "planet_data/zone_maps/test_triangle_hex_160.png",
             160,
@@ -6325,13 +6333,15 @@ pub fn run(
             },
         },
     );
-    if panel_result.toggled {
-        state.panel_collapsed = !state.panel_collapsed;
-    }
-    if let Some(option) = panel_result.clicked_option {
-        state.selected_build_tool = option;
-        if option != Some(PlanetTool::RouteLine) {
-            state.network_chain_start = None;
+    if routing.active_index.is_none() {
+        if panel_result.toggled {
+            state.panel_collapsed = !state.panel_collapsed;
+        }
+        if let Some(option) = panel_result.clicked_option {
+            state.selected_build_tool = option;
+            if option != Some(PlanetTool::RouteLine) {
+                state.network_chain_start = None;
+            }
         }
     }
     if let Some(tip) = panel_result.hovered_tip {
@@ -6341,19 +6351,14 @@ pub fn run(
     let mut expand_mine_request: Option<u32> = None;
     let mut open_interior_request: Option<u32> = None;
     if state.info_window.open {
-        handle_window_drag(&mut state.info_window, mouse);
-        let close = draw_window(
+        let _click_scope = UiClickScope::new(routing.window_is_interactive(0));
+        draw_window_shell(
             &state.info_window,
-            WindowStyle {
-                bg: ctx.colors_rt.panel_bg,
-                border: ctx.colors_rt.panel_border,
-                title: ctx.colors_rt.text_primary,
-                title_bg: ctx.colors_rt.button_base,
-            },
+            window_style(&ctx.colors_rt),
             ctx.font_sm,
             1.4,
-            mouse,
         );
+        let close = false;
         if close {
             state.info_window.open = false;
             state.info_target_cell = None;
@@ -6771,7 +6776,7 @@ pub fn run(
                                 );
                                 ty += 22.0;
 
-                                let label = if state.info_window.show_units {
+                                let label = if state.info_show_units {
                                     "Hide list"
                                 } else {
                                     "Unit list"
@@ -6785,11 +6790,11 @@ pub fn run(
                                     ctx.button_colors,
                                 );
                                 if clicked_list {
-                                    state.info_window.show_units = !state.info_window.show_units;
+                                    state.info_show_units = !state.info_show_units;
                                 }
                                 ty += 30.0;
 
-                                if state.info_window.show_units {
+                                if state.info_show_units {
                                     let owned_units: Vec<(usize, &PlanetUnit)> = state
                                         .units
                                         .iter()
@@ -7035,7 +7040,7 @@ pub fn run(
                                 );
                                 ty += 22.0;
 
-                                let label = if state.info_window.show_units {
+                                let label = if state.info_show_units {
                                     "Hide list"
                                 } else {
                                     "Unit list"
@@ -7049,11 +7054,11 @@ pub fn run(
                                     ctx.button_colors,
                                 );
                                 if clicked_list {
-                                    state.info_window.show_units = !state.info_window.show_units;
+                                    state.info_show_units = !state.info_show_units;
                                 }
                                 ty += 30.0;
 
-                                if state.info_window.show_units {
+                                if state.info_show_units {
                                     let total_units = state
                                         .units
                                         .iter()
@@ -7180,50 +7185,34 @@ pub fn run(
             }
         }
     }
-    if state.confirm_window.open {
-        handle_window_drag(&mut state.confirm_window, mouse);
-        let close = draw_window(
+    if state.confirm_window.open && routing.window_is_interactive(1) {
+        let label = if let Some(id) = state.confirm_target_network {
+            format!("Remove network segment {}?", id)
+        } else if let Some(cell) = state.confirm_target_cell {
+            format!(
+                "Demolish building in cell {}, slot {}?",
+                cell, state.confirm_target_triangle
+            )
+        } else {
+            "Demolish building?".to_string()
+        };
+        let mut content = crate::core::ui::ConfirmDialog {
+            config: ConfirmDialogConfig::new(&label, "Delete"),
+        };
+        let action = draw_window(
             &state.confirm_window,
-            WindowStyle {
-                bg: ctx.colors_rt.panel_bg,
-                border: ctx.colors_rt.panel_border,
-                title: ctx.colors_rt.text_primary,
-                title_bg: ctx.colors_rt.button_base,
-            },
+            &mut content,
+            window_style(&ctx.colors_rt),
             ctx.font_sm,
             1.4,
-            mouse,
-        );
-        if close {
-            state.confirm_window.open = false;
-            state.confirm_target_cell = None;
-            state.confirm_target_network = None;
-        } else {
-            let tx = state.confirm_window.rect.x + 10.0;
-            let ty = state.confirm_window.rect.y + WINDOW_TITLE_HEIGHT + 22.0;
-            let label = if let Some(id) = state.confirm_target_network {
-                format!("Remove network segment {}?", id)
-            } else if let Some(cell) = state.confirm_target_cell {
-                format!(
-                    "Demolish building in cell {}, slot {}?",
-                    cell, state.confirm_target_triangle
-                )
-            } else {
-                "Demolish building?".to_string()
-            };
-            draw_text(&label, tx, ty, ctx.font_sm, ctx.colors_rt.text_secondary);
-            let rect_cancel = Rect::new(tx, ty + 18.0, 90.0, 28.0);
-            let rect_ok = Rect::new(tx + 100.0, ty + 18.0, 90.0, 28.0);
-            let (clicked_cancel, _) =
-                ui_button(rect_cancel, "Cancel", mouse, ctx.font_sm, ctx.button_colors);
-            let (clicked_ok, _) =
-                ui_button(rect_ok, "Delete", mouse, ctx.font_sm, ctx.button_colors);
-            if clicked_cancel {
-                state.confirm_window.open = false;
-                state.confirm_target_cell = None;
-                state.confirm_target_network = None;
-            }
-            if clicked_ok {
+            ctx,
+        )
+        .unwrap_or(crate::core::ui::ConfirmAction::None);
+        if matches!(
+            action,
+            crate::core::ui::ConfirmAction::Cancel | crate::core::ui::ConfirmAction::Confirm
+        ) {
+            if action == crate::core::ui::ConfirmAction::Confirm {
                 if let Some(id) = state.confirm_target_network {
                     if state.remove_network(id) {
                         state.selected_network_id = None;
@@ -7231,10 +7220,10 @@ pub fn run(
                 } else if let Some(cell) = state.confirm_target_cell {
                     let _ = state.remove_building(cell, state.confirm_target_triangle);
                 }
-                state.confirm_window.open = false;
-                state.confirm_target_cell = None;
-                state.confirm_target_network = None;
             }
+            state.confirm_window.close();
+            state.confirm_target_cell = None;
+            state.confirm_target_network = None;
         }
     }
     if state.debug_enabled {

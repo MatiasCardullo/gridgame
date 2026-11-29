@@ -8,10 +8,13 @@ use crate::core::base_interior::{
 };
 use crate::core::map_common::{
     ConfirmAction, MapOutline, build_panel_layout, confirm_label_for_target, draw_common_hud,
-    draw_window_frame, in_bounds, is_ui_capturing, popup_rect_near_mouse, run_confirm_window,
+    draw_window_frame, in_bounds, is_ui_capturing, popup_rect_near_mouse, route_windows,
+    run_confirm_window,
 };
 use crate::core::object_assets::{ObjectCatalog, VariantMode, machine_object_id};
-use crate::core::ui::{WINDOW_TITLE_HEIGHT, WindowState, ui_button};
+use crate::core::ui::{
+    ConfirmDialogConfig, UiClickScope, WINDOW_TITLE_HEIGHT, WindowFrame, WindowStack, ui_button,
+};
 use crate::core::{
     AppConfig, Axial, FrameContext, MachineBlock, MachineBlockType, RuntimeColors, Scene,
     axial_neighbors, hex_to_pixel, pixel_to_hex,
@@ -24,6 +27,26 @@ const BLOCK_Y: f32 = CELL_HEIGHT + 3.0;
 const ARM_BASE_HEIGHT: f32 = 16.0;
 const FLOOR_DRAW_RADIUS: i32 = 22;
 const BELT_HEIGHT: f32 = 3.6;
+
+pub struct BuildTemplateWindowState {
+    inspection: WindowFrame,
+    inspection_target: Option<Axial>,
+    confirmation: WindowFrame,
+    confirmation_target: Option<Axial>,
+}
+
+impl Default for BuildTemplateWindowState {
+    fn default() -> Self {
+        let mut confirmation = WindowFrame::new("", Rect::new(40.0, 120.0, 240.0, 120.0));
+        confirmation.modal = true;
+        Self {
+            inspection: WindowFrame::new("", Rect::new(40.0, 120.0, 220.0, 120.0)),
+            inspection_target: None,
+            confirmation,
+            confirmation_target: None,
+        }
+    }
+}
 const BELT_HALF_LENGTH: f32 = 17.0;
 const BELT_HALF_WIDTH: f32 = 9.0;
 const BELT_WALL_EXTRA_HEIGHT: f32 = 2.0;
@@ -1494,13 +1517,16 @@ pub fn run(
     selected: &mut Option<MachineBlockType>,
     placement_rotation: &mut u8,
     panel_collapsed: &mut bool,
-    window: &mut WindowState,
-    confirm_window: &mut WindowState,
+    windows: &mut BuildTemplateWindowState,
     scene: &mut Scene,
     config: &AppConfig,
     colors: &RuntimeColors,
     assets: &ObjectCatalog,
 ) {
+    let window = &mut windows.inspection;
+    let window_target = &mut windows.inspection_target;
+    let confirm_window = &mut windows.confirmation;
+    let confirm_target = &mut windows.confirmation_target;
     if state.active_base_interior().is_none() {
         *scene = Scene::Planet;
         return;
@@ -1521,7 +1547,14 @@ pub fn run(
 
     let panel_layout = build_panel_layout(buttons.len(), *panel_collapsed);
     let panel_rect = panel_layout.rect;
-    let ui_capturing = is_ui_capturing(panel_rect, window, confirm_window, ctx.mouse);
+    let mut window_stack = WindowStack::default();
+    let routing = route_windows(&mut window_stack, &mut [window, confirm_window], ctx);
+    if routing.closed_index == Some(0) {
+        *window_target = None;
+    } else if routing.closed_index == Some(1) {
+        *confirm_target = None;
+    }
+    let ui_capturing = is_ui_capturing(panel_rect, routing, ctx.mouse);
 
     if let Some(interior) = state.active_base_interior_mut() {
         update_build_template_camera(
@@ -1561,6 +1594,7 @@ pub fn run(
     let pick_mode = state.interior_pick_mode();
 
     if is_mouse_button_pressed(MouseButton::Left)
+        && !routing.modal_capture
         && !ui_capturing
         && let Some(hover_hex) = hover_hex
         && in_bounds(hover_hex, outline)
@@ -1598,7 +1632,8 @@ pub fn run(
                             if interior.block_at(hover_hex).is_some() {
                                 confirm_window.title = "Confirm".to_string();
                                 confirm_window.open = true;
-                                confirm_window.target = Some(hover_hex);
+                                confirm_window.modal = true;
+                                *confirm_target = Some(hover_hex);
                                 confirm_window.dragging = false;
                             }
                         }
@@ -1612,6 +1647,7 @@ pub fn run(
     }
 
     if is_mouse_button_pressed(MouseButton::Right)
+        && !routing.modal_capture
         && !ui_capturing
         && let Some(hover_hex) = hover_hex
     {
@@ -1626,13 +1662,13 @@ pub fn run(
                 window.title = machine_block_label(block.kind).to_string();
                 window.rect = rect;
                 window.open = true;
-                window.target = Some(hover_hex);
+                *window_target = Some(hover_hex);
                 window.dragging = false;
             }
         }
     }
 
-    if is_key_pressed(KeyCode::R) {
+    if !routing.modal_capture && is_key_pressed(KeyCode::R) {
         let mut changed = false;
         if let Some(interior) = state.active_base_interior_mut() {
             if let Some(hover_hex) = hover_hex {
@@ -1651,7 +1687,7 @@ pub fn run(
         }
     }
 
-    if is_key_pressed(KeyCode::Escape) {
+    if !routing.modal_capture && is_key_pressed(KeyCode::Escape) {
         match state.interior_pick_mode() {
             Some(InteriorPickMode::ArmOutputs(_)) => {
                 state.clear_interior_pick_mode();
@@ -1671,7 +1707,7 @@ pub fn run(
         }
     }
 
-    if is_key_pressed(KeyCode::Enter) {
+    if !routing.modal_capture && is_key_pressed(KeyCode::Enter) {
         if state.interior_pick_mode().is_some() {
             state.clear_interior_pick_mode();
         }
@@ -1738,17 +1774,19 @@ pub fn run(
         machine_block_color,
     );
     let mut tooltip: Option<String> = None;
-    if panel_result.toggled {
-        *panel_collapsed = !*panel_collapsed;
-        if *panel_collapsed {
-            *selected = None;
+    if routing.active_index.is_none() {
+        if panel_result.toggled {
+            *panel_collapsed = !*panel_collapsed;
+            if *panel_collapsed {
+                *selected = None;
+            }
+        }
+        if let Some(option) = panel_result.clicked_option {
+            *selected = option;
         }
     }
     if let Some(tip) = panel_result.hovered_tip {
         tooltip = Some(tip.to_string());
-    }
-    if let Some(option) = panel_result.clicked_option {
-        *selected = option;
     }
 
     let hover_tip = hovered_summary.or_else(|| {
@@ -1767,9 +1805,10 @@ pub fn run(
     }
 
     if window.open {
+        let _click_scope = UiClickScope::new(routing.window_is_interactive(0));
         let closed = draw_window_frame(window, ctx, config, colors);
         if !closed {
-            if let Some(target) = window.target {
+            if let Some(target) = *window_target {
                 let block = state
                     .active_base_interior()
                     .and_then(|interior| interior.block_at(target).cloned());
@@ -2065,24 +2104,41 @@ pub fn run(
                     );
                     if clicked_close {
                         window.open = false;
-                        window.target = None;
+                        *window_target = None;
+                        window.close();
                     }
                 }
             }
         }
     }
 
-    let confirm_target = confirm_window.target;
-    let confirm_label = confirm_label_for_target(confirm_target, |target| {
+    let target_at_dialog_open = *confirm_target;
+    let confirm_label = confirm_label_for_target(target_at_dialog_open, |target| {
         state
             .active_base_interior()
             .and_then(|interior| interior.block_at(target))
             .map(|block| machine_block_label(block.kind).to_string())
     });
-    if run_confirm_window(confirm_window, ctx, config, colors, &confirm_label)
-        == ConfirmAction::Confirm
-    {
-        if let Some(target) = confirm_target {
+    let confirm_action = if routing.window_is_interactive(1) || routing.modal_capture {
+        run_confirm_window(
+            confirm_window,
+            ctx,
+            config,
+            colors,
+            ConfirmDialogConfig::new(&confirm_label, "Delete"),
+        )
+    } else {
+        ConfirmAction::None
+    };
+    if matches!(
+        confirm_action,
+        ConfirmAction::Cancel | ConfirmAction::Confirm
+    ) {
+        confirm_window.close();
+        *confirm_target = None;
+    }
+    if confirm_action == ConfirmAction::Confirm {
+        if let Some(target) = target_at_dialog_open {
             let mut changed = false;
             if let Some(interior) = state.active_base_interior_mut() {
                 interior.remove_block(target);

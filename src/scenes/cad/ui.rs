@@ -84,19 +84,10 @@ pub(super) fn draw_numeric_transform_panel(
         ctx.colors_rt.text_primary,
     );
     let input = Rect::new(panel.x + 10.0, panel.y + 28.0, panel.w - 20.0, 28.0);
-    draw_rectangle(
-        input.x,
-        input.y,
-        input.w,
-        input.h,
-        ctx.colors_rt.button_base,
-    );
-    draw_rectangle_lines(
-        input.x,
-        input.y,
-        input.w,
-        input.h,
+    draw_panel_frame(
+        input,
         1.0,
+        ctx.colors_rt.button_base,
         if state.numeric_transform_focused {
             Color::from_rgba(27, 119, 105, 255)
         } else {

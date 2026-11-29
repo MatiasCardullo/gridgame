@@ -1,21 +1,16 @@
 use crate::HEX_RADIUS;
 use crate::core::ui::{
-    WINDOW_TITLE_HEIGHT, WindowState, WindowStyle, draw_window, ui_button, window_close_rect,
-    window_title_rect,
+    ConfirmDialog, ConfirmDialogConfig, WindowFrame, WindowRouting, WindowStack, draw_window,
+    draw_window_shell, window_style,
 };
 use crate::core::{AppConfig, Axial, FrameContext, RuntimeColors, hex_distance};
 use macroquad::prelude::*;
 
+pub use crate::core::ui::ConfirmAction;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MapOutline {
     Hexagon,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ConfirmAction {
-    None,
-    Cancel,
-    Confirm,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -78,93 +73,46 @@ pub fn build_panel_layout(button_count: usize, panel_collapsed: bool) -> PanelLa
     }
 }
 
-pub fn is_ui_capturing(
-    panel_rect: Rect,
-    window: &WindowState,
-    confirm_window: &WindowState,
-    mouse: Vec2,
-) -> bool {
-    let mut capturing = panel_rect.contains(mouse);
-    if window.open && (window.rect.contains(mouse) || window.dragging) {
-        capturing = true;
-    }
-    if confirm_window.open && (confirm_window.rect.contains(mouse) || confirm_window.dragging) {
-        capturing = true;
-    }
-    capturing
+pub fn is_ui_capturing(panel_rect: Rect, routing: WindowRouting, mouse: Vec2) -> bool {
+    panel_rect.contains(mouse) || routing.captured
 }
 
 pub fn draw_window_frame(
-    window: &mut WindowState,
+    window: &mut WindowFrame,
     ctx: &FrameContext,
     config: &AppConfig,
     colors: &RuntimeColors,
 ) -> bool {
-    handle_window_drag(window, ctx.mouse);
-    let style = WindowStyle {
-        bg: colors.panel_bg,
-        border: colors.panel_border,
-        title: colors.text_primary,
-        title_bg: colors.button_base,
-    };
-    if draw_window(window, style, ctx.font_sm, config.line_thickness, ctx.mouse) {
-        window.open = false;
-        window.target = None;
-        window.dragging = false;
-        return true;
-    }
+    draw_window_shell(
+        window,
+        window_style(colors),
+        ctx.font_sm,
+        config.line_thickness,
+    );
     false
 }
 
 pub fn run_confirm_window(
-    confirm_window: &mut WindowState,
+    confirm_window: &mut WindowFrame,
     ctx: &FrameContext,
     config: &AppConfig,
     colors: &RuntimeColors,
-    label: &str,
+    dialog: ConfirmDialogConfig<'_>,
 ) -> ConfirmAction {
     if !confirm_window.open {
         return ConfirmAction::None;
     }
 
-    if draw_window_frame(confirm_window, ctx, config, colors) {
-        return ConfirmAction::Cancel;
-    }
-
-    let content_x = confirm_window.rect.x + 10.0;
-    let mut content_y = confirm_window.rect.y + WINDOW_TITLE_HEIGHT + 20.0;
-    draw_text(
-        label,
-        content_x,
-        content_y,
+    let mut content = ConfirmDialog { config: dialog };
+    draw_window(
+        confirm_window,
+        &mut content,
+        window_style(colors),
         ctx.font_sm,
-        colors.text_secondary,
-    );
-    content_y += 28.0;
-
-    let rect_cancel = Rect::new(content_x, content_y, 90.0, 26.0);
-    let rect_ok = Rect::new(content_x + 100.0, content_y, 90.0, 26.0);
-    let (clicked_cancel, _) = ui_button(
-        rect_cancel,
-        "Cancel",
-        ctx.mouse,
-        ctx.font_sm,
-        ctx.button_colors,
-    );
-    let (clicked_ok, _) = ui_button(rect_ok, "Delete", ctx.mouse, ctx.font_sm, ctx.button_colors);
-
-    if clicked_cancel {
-        confirm_window.open = false;
-        confirm_window.target = None;
-        return ConfirmAction::Cancel;
-    }
-    if clicked_ok {
-        confirm_window.open = false;
-        confirm_window.target = None;
-        return ConfirmAction::Confirm;
-    }
-
-    ConfirmAction::None
+        config.line_thickness,
+        ctx,
+    )
+    .unwrap_or(ConfirmAction::None)
 }
 
 pub fn confirm_label_for_target<F>(target: Option<Axial>, label_fn: F) -> String
@@ -194,37 +142,18 @@ pub fn popup_rect_near_mouse(mouse: Vec2, win_w: f32, win_h: f32) -> Rect {
     Rect::new(x.max(8.0), y.max(8.0), win_w, win_h)
 }
 
-pub fn handle_window_drag(window: &mut WindowState, mouse: Vec2) {
-    let title_rect = window_title_rect(window);
-    let close_rect = window_close_rect(window);
-    if is_mouse_button_pressed(MouseButton::Left)
-        && title_rect.contains(mouse)
-        && !close_rect.contains(mouse)
-    {
-        window.dragging = true;
-        window.drag_offset = mouse - vec2(window.rect.x, window.rect.y);
-    }
-    if window.dragging && is_mouse_button_down(MouseButton::Left) {
-        let mut x = mouse.x - window.drag_offset.x;
-        let mut y = mouse.y - window.drag_offset.y;
-        if x + window.rect.w > screen_width() {
-            x = screen_width() - window.rect.w;
-        }
-        if y + window.rect.h > screen_height() {
-            y = screen_height() - window.rect.h;
-        }
-        if x < 0.0 {
-            x = 0.0;
-        }
-        if y < 0.0 {
-            y = 0.0;
-        }
-        window.rect.x = x;
-        window.rect.y = y;
-    }
-    if is_mouse_button_released(MouseButton::Left) {
-        window.dragging = false;
-    }
+pub fn route_windows(
+    stack: &mut WindowStack,
+    frames: &mut [&mut WindowFrame],
+    ctx: &FrameContext,
+) -> WindowRouting {
+    stack.route(
+        frames,
+        ctx.mouse,
+        is_mouse_button_pressed(MouseButton::Left),
+        is_mouse_button_down(MouseButton::Left),
+        is_mouse_button_released(MouseButton::Left),
+    )
 }
 
 #[cfg(test)]

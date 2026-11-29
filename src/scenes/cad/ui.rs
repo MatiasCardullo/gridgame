@@ -714,43 +714,27 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
         1.0,
         ctx.colors_rt.panel_border,
     );
-    draw_text(
-        match state.building_opening_tool {
-            OpeningTool::Window
-                if state.building_generator_step == BuildingGeneratorStep::Windows =>
-            {
-                "Click an exterior wall to place or remove a custom window"
-            }
-            OpeningTool::Door
-                if state.building_generator_step == BuildingGeneratorStep::Footprint =>
-            {
-                "Click an exterior wall to place or remove a door"
-            }
-            OpeningTool::None
-                if state.building_generator_step == BuildingGeneratorStep::Footprint
-                    && state.building_pending_shape.is_some() =>
-            {
-                "Drag to draw a new section"
-            }
-            _ if state.building_generator_step == BuildingGeneratorStep::Windows => {
-                "Footprint is locked; windows are shown in cyan"
-            }
-            _ => "Drag sections to move; drag edges to resize / use arrow to rotate",
-        },
-        canvas.x + 8.0,
-        canvas.y + 18.0,
-        ctx.font_sm,
-        ctx.colors_rt.text_primary,
-    );
-    draw_text(
-        "Grid snap: 0.5 m. Connected sections share a complete edge; overlaps are not allowed.",
-        canvas.x + 8.0,
-        canvas.y + canvas.h - 8.0,
-        ctx.font_sm,
-        ctx.colors_rt.text_secondary,
-    );
+    if state.building_generator_step == BuildingGeneratorStep::Windows {
+        draw_text(
+            "Click an exterior wall to place or remove a custom window",
+            canvas.x + 8.0,
+            canvas.y + 18.0,
+            ctx.font_sm,
+            ctx.colors_rt.text_primary,
+        );
+    }
 
-    if state.building_blueprint_drag.is_some() && !is_mouse_button_down(MouseButton::Left) {
+    if let Some(drag) = state.building_blueprint_drag
+        && !is_mouse_button_down(MouseButton::Left)
+    {
+        let section_index = match drag {
+            BlueprintDrag::Move { section_index, .. }
+            | BlueprintDrag::Place { section_index, .. } => Some(section_index),
+            _ => None,
+        };
+        if let Some(section_index) = section_index {
+            snap_section_to_nearest_shared_edge(parameters, section_index);
+        }
         state.building_blueprint_drag = None;
         state.building_blueprint_view = None;
     }
@@ -791,10 +775,7 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
                     }
                 } else {
                     let center = snap_blueprint_point(world_point);
-                    let (width, depth) = match shape {
-                        FootprintShape::Rectangle => (4.0, 4.0),
-                        FootprintShape::Triangle | FootprintShape::Hexagon => (6.0, 4.0),
-                    };
+                    let (width, depth) = default_footprint_dimensions(shape);
                     parameters.sections.push(FootprintSection {
                         shape,
                         x: center[0],
@@ -824,7 +805,13 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
             || (state.building_opening_tool == OpeningTool::Window
                 && state.building_generator_step == BuildingGeneratorStep::Windows)
         {
-            if let Some(edge) = nearest_blueprint_edge(parameters, mapping, ctx.mouse, 14.0) {
+            if let Some(edge) = nearest_blueprint_edge(
+                parameters,
+                mapping,
+                ctx.mouse,
+                14.0,
+                state.building_opening_tool,
+            ) {
                 add_blueprint_opening(state, edge);
             }
         } else if state.building_generator_step == BuildingGeneratorStep::Footprint {
@@ -1042,10 +1029,7 @@ fn create_attached_section(
     shape: FootprintShape,
     source: PerimeterEdge,
 ) -> Result<(FootprintSection, usize, f32, f32, bool), String> {
-    let (width, depth) = match shape {
-        FootprintShape::Rectangle => (4.0, 4.0),
-        FootprintShape::Triangle | FootprintShape::Hexagon => (6.0, 4.0),
-    };
+    let (width, depth) = default_footprint_dimensions(shape);
     let mut section = FootprintSection {
         shape,
         width,
@@ -1053,15 +1037,25 @@ fn create_attached_section(
         ..FootprintSection::default()
     };
     let points = footprint_section_points(&section);
+    let source_direction =
+        (Vec2::from_array(source.end) - Vec2::from_array(source.start)).normalize_or_zero();
     let edge_index = (0..points.len())
         .min_by(|left, right| {
-            let left_len = Vec2::from_array(points[(left + 1) % points.len()])
-                .distance(Vec2::from_array(points[*left]));
-            let right_len = Vec2::from_array(points[(right + 1) % points.len()])
-                .distance(Vec2::from_array(points[*right]));
-            (left_len - source.length)
-                .abs()
-                .total_cmp(&(right_len - source.length).abs())
+            let edge_score = |index: usize| {
+                let start = Vec2::from_array(points[index]);
+                let end = Vec2::from_array(points[(index + 1) % points.len()]);
+                let direction = (end - start).normalize_or_zero();
+                (
+                    1.0 - direction.dot(source_direction).abs(),
+                    (start.distance(end) - source.length).abs(),
+                )
+            };
+            let left_score = edge_score(*left);
+            let right_score = edge_score(*right);
+            left_score
+                .0
+                .total_cmp(&right_score.0)
+                .then_with(|| left_score.1.total_cmp(&right_score.1))
         })
         .ok_or_else(|| "Unable to find a matching edge for the new section".to_string())?;
     let edge_start = Vec2::from_array(points[edge_index]);
@@ -1085,6 +1079,74 @@ fn create_attached_section(
     let resize_depth = width_unit.abs() >= depth_unit.abs();
     attach_section_edge(&mut section, source, edge_index);
     Ok((section, edge_index, width_unit, depth_unit, resize_depth))
+}
+
+fn default_footprint_dimensions(shape: FootprintShape) -> (f32, f32) {
+    match shape {
+        FootprintShape::Rectangle => (4.0, 4.0),
+        FootprintShape::Triangle => (6.0, 3.0_f32.sqrt() * 3.0),
+        FootprintShape::Hexagon => (4.0, 4.0),
+    }
+}
+
+fn snap_section_to_nearest_shared_edge(
+    parameters: &mut BuildingParameters,
+    moving_index: usize,
+) -> bool {
+    if perimeter_edges(parameters).is_ok() || moving_index >= parameters.sections.len() {
+        return false;
+    }
+
+    let moving_section = parameters.sections[moving_index].clone();
+    let moving_points = footprint_section_points(&moving_section);
+    let mut best: Option<(f32, [f32; 2])> = None;
+    for (other_index, other_section) in parameters.sections.iter().enumerate() {
+        if other_index == moving_index {
+            continue;
+        }
+        let other_points = footprint_section_points(other_section);
+        for moving_edge in 0..moving_points.len() {
+            let moving_start = Vec2::from_array(moving_points[moving_edge]);
+            let moving_end =
+                Vec2::from_array(moving_points[(moving_edge + 1) % moving_points.len()]);
+            let moving_length = moving_start.distance(moving_end);
+            for other_edge in 0..other_points.len() {
+                let other_start = Vec2::from_array(other_points[other_edge]);
+                let other_end =
+                    Vec2::from_array(other_points[(other_edge + 1) % other_points.len()]);
+                if (moving_length - other_start.distance(other_end)).abs() > 0.001 {
+                    continue;
+                }
+                for (target_start, target_end) in
+                    [(other_start, other_end), (other_end, other_start)]
+                {
+                    let delta = target_start - moving_start;
+                    if (moving_end + delta).distance(target_end) > 0.001 {
+                        continue;
+                    }
+                    let distance = delta.length();
+                    if distance > 5.0
+                        || best.is_some_and(|(best_distance, _)| distance >= best_distance)
+                    {
+                        continue;
+                    }
+                    let mut candidate = parameters.clone();
+                    candidate.sections[moving_index].x += delta.x;
+                    candidate.sections[moving_index].z += delta.y;
+                    if perimeter_edges(&candidate).is_ok() {
+                        best = Some((distance, [delta.x, delta.y]));
+                    }
+                }
+            }
+        }
+    }
+    if let Some((_, delta)) = best {
+        parameters.sections[moving_index].x += delta[0];
+        parameters.sections[moving_index].z += delta[1];
+        true
+    } else {
+        false
+    }
 }
 
 fn attach_section_edge(section: &mut FootprintSection, source: PerimeterEdge, edge_index: usize) {
@@ -1129,10 +1191,7 @@ fn update_blueprint_drag(
         } => {
             if let Some(section) = parameters.sections.get_mut(section_index) {
                 let delta = [current[0] - start[0], current[1] - start[1]];
-                let (default_width, default_depth) = match shape {
-                    FootprintShape::Rectangle => (4.0, 4.0),
-                    FootprintShape::Triangle | FootprintShape::Hexagon => (6.0, 4.0),
-                };
+                let (default_width, default_depth) = default_footprint_dimensions(shape);
                 let width = if delta[0].abs() < 1.0 {
                     default_width
                 } else {
@@ -1150,8 +1209,18 @@ fn update_blueprint_drag(
                 };
                 section.x = center[0];
                 section.z = center[1];
-                section.width = (width * 2.0).round() * 0.5;
-                section.depth = (depth * 2.0).round() * 0.5;
+                if shape == FootprintShape::Hexagon {
+                    let diameter = ((width + depth) * 0.5 * 2.0).round() * 0.5;
+                    section.width = diameter;
+                    section.depth = diameter;
+                } else if shape == FootprintShape::Triangle {
+                    let side = width.max(depth / (3.0_f32.sqrt() * 0.5));
+                    section.width = (side * 2.0).round() * 0.5;
+                    section.depth = (side * 3.0_f32.sqrt() * 0.5 * 2.0).round() * 0.5;
+                } else {
+                    section.width = (width * 2.0).round() * 0.5;
+                    section.depth = (depth * 2.0).round() * 0.5;
+                }
             }
         }
         BlueprintDrag::PlaceAdjacent {
@@ -1166,6 +1235,13 @@ fn update_blueprint_drag(
             resize_depth,
         } => {
             let section = &mut parameters.sections[section_index];
+            if matches!(
+                section.shape,
+                FootprintShape::Triangle | FootprintShape::Hexagon
+            ) {
+                attach_section_edge(section, source, edge_index);
+                return;
+            }
             let source_start = Vec2::from_array(source.start);
             let source_direction = Vec2::from_array(source.end) - source_start;
             let direction = source_direction.normalize_or_zero();
@@ -1274,8 +1350,13 @@ fn nearest_blueprint_edge(
     mapping: BlueprintMapping,
     point: Vec2,
     tolerance: f32,
+    tool: OpeningTool,
 ) -> Option<FacadeOpening> {
-    let (edge, along) = nearest_blueprint_perimeter_edge(parameters, mapping, point, tolerance)?;
+    let (edge, along) = if tool == OpeningTool::Door {
+        nearest_blueprint_section_edge(parameters, mapping, point, tolerance)?
+    } else {
+        nearest_blueprint_perimeter_edge(parameters, mapping, point, tolerance)?
+    };
     Some(FacadeOpening {
         section_index: edge.section_index,
         edge_index: edge.edge_index,
@@ -1285,6 +1366,40 @@ fn nearest_blueprint_edge(
         height: 1.2,
         sill: 0.9,
     })
+}
+
+fn nearest_blueprint_section_edge(
+    parameters: &BuildingParameters,
+    mapping: BlueprintMapping,
+    point: Vec2,
+    tolerance: f32,
+) -> Option<(PerimeterEdge, f32)> {
+    parameters
+        .sections
+        .iter()
+        .enumerate()
+        .flat_map(|(section_index, section)| {
+            let points = footprint_section_points(section);
+            (0..points.len()).map(move |edge_index| {
+                let start = Vec2::from_array(points[edge_index]);
+                let end = Vec2::from_array(points[(edge_index + 1) % points.len()]);
+                PerimeterEdge {
+                    section_index,
+                    edge_index,
+                    start: [start.x, start.y],
+                    end: [end.x, end.y],
+                    length: start.distance(end),
+                }
+            })
+        })
+        .filter_map(|edge| {
+            let start = mapping.to_screen(edge.start);
+            let end = mapping.to_screen(edge.end);
+            let (distance, along) = point_segment_distance(point, start, end);
+            (distance <= tolerance).then_some((distance, along, edge))
+        })
+        .min_by(|left, right| left.0.total_cmp(&right.0))
+        .map(|(_, along, edge)| (edge, along))
 }
 
 fn nearest_blueprint_perimeter_edge(
@@ -1342,10 +1457,38 @@ fn add_blueprint_opening(state: &mut CadSceneState, mut opening: FacadeOpening) 
             return;
         }
     };
-    let Some(edge) = perimeter.iter().find(|edge| {
-        edge.section_index == opening.section_index && edge.edge_index == opening.edge_index
-    }) else {
-        state.error = Some("Select an exterior wall to place an opening".to_string());
+    let edge = if state.building_opening_tool == OpeningTool::Door {
+        parameters
+            .sections
+            .iter()
+            .enumerate()
+            .flat_map(|(section_index, section)| {
+                let points = footprint_section_points(section);
+                (0..points.len()).map(move |edge_index| {
+                    let start = Vec2::from_array(points[edge_index]);
+                    let end = Vec2::from_array(points[(edge_index + 1) % points.len()]);
+                    PerimeterEdge {
+                        section_index,
+                        edge_index,
+                        start: [start.x, start.y],
+                        end: [end.x, end.y],
+                        length: start.distance(end),
+                    }
+                })
+            })
+            .find(|edge| {
+                edge.section_index == opening.section_index && edge.edge_index == opening.edge_index
+            })
+    } else {
+        perimeter
+            .iter()
+            .find(|edge| {
+                edge.section_index == opening.section_index && edge.edge_index == opening.edge_index
+            })
+            .copied()
+    };
+    let Some(edge) = edge else {
+        state.error = Some("Select a wall edge to place an opening".to_string());
         return;
     };
     let openings = if state.building_opening_tool == OpeningTool::Door {
@@ -1537,6 +1680,15 @@ fn button_grid_height(count: usize, columns: usize, button_height: f32, gap: f32
     rows as f32 * button_height + rows.saturating_sub(1) as f32 * gap
 }
 
+fn generator_step_navigation_rect(controls: Rect) -> Rect {
+    Rect::new(
+        controls.x + controls.w - 132.0,
+        controls.y + controls.h - 42.0,
+        132.0,
+        34.0,
+    )
+}
+
 fn draw_building_controls(
     ctx: &FrameContext,
     controls: Rect,
@@ -1583,41 +1735,6 @@ fn draw_building_controls(
         }
 
         y += button_height + 6.0;
-
-        let selected = state
-            .building_selected_section
-            .filter(|&index| index < parameters.sections.len());
-        if let Some(index) = selected {
-            draw_text(
-                &format!("Section {}: drag to move", index + 1),
-                controls.x,
-                y + 16.0,
-                ctx.font_sm,
-                WHITE,
-            );
-            draw_text(
-                "Resize: drag any edge | Rotate: arrow handle",
-                controls.x,
-                y + 34.0,
-                ctx.font_sm,
-                ctx.colors_rt.text_secondary,
-            );
-            draw_text(
-                "Arrows move | Shift+arrows resize",
-                controls.x,
-                y + 51.0,
-                ctx.font_sm,
-                ctx.colors_rt.text_secondary,
-            );
-            draw_text(
-                "Ctrl+Left/Right rotate | Delete remove",
-                controls.x,
-                y + 68.0,
-                ctx.font_sm,
-                ctx.colors_rt.text_secondary,
-            );
-            y += 78.0;
-        }
 
         draw_text(
             "Building height and structure",
@@ -1712,41 +1829,7 @@ fn draw_building_controls(
             };
             state.building_pending_shape = None;
         }
-        y += button_height + 4.0;
-        let door_covered = match perimeter_edges(parameters) {
-            Ok(edges) => (0..parameters.sections.len())
-                .filter(|section_index| {
-                    parameters.doors.iter().any(|door| {
-                        door.section_index == *section_index
-                            && door.floor == 0
-                            && edges.iter().any(|edge| {
-                                edge.section_index == door.section_index
-                                    && edge.edge_index == door.edge_index
-                            })
-                    })
-                })
-                .count(),
-            Err(error) => {
-                state.error = Some(error);
-                0
-            }
-        };
-        draw_text(
-            &format!(
-                "Doors: {door_covered}/{} sections",
-                parameters.sections.len()
-            ),
-            controls.x,
-            y + 14.0,
-            ctx.font_sm,
-            ctx.colors_rt.text_secondary,
-        );
-        y += 20.0;
-        if button(
-            ctx,
-            Rect::new(controls.x, y, controls.w, 34.0),
-            "Next: Configure Windows",
-        ) {
+        if button(ctx, generator_step_navigation_rect(controls), "Next") {
             match advance_to_windows_step(state) {
                 Ok(()) => state.error = None,
                 Err(error) => state.error = Some(error),
@@ -1755,11 +1838,7 @@ fn draw_building_controls(
         return;
     }
 
-    if button(
-        ctx,
-        Rect::new(controls.x, y, controls.w * 0.32, button_height),
-        "Back",
-    ) {
+    if button(ctx, generator_step_navigation_rect(controls), "Back") {
         return_to_footprint_step(
             &mut state.building_generator_step,
             &mut state.building_opening_tool,
@@ -1975,6 +2054,41 @@ mod tests {
     }
 
     #[test]
+    fn door_tool_can_place_a_door_on_a_shared_section_edge() {
+        let parameters = BuildingParameters {
+            sections: vec![
+                FootprintSection::default(),
+                FootprintSection {
+                    x: 4.0,
+                    ..FootprintSection::default()
+                },
+            ],
+            ..BuildingParameters::default()
+        };
+        let mapping = BlueprintMapping {
+            center: Vec2::ZERO,
+            scale: 10.0,
+        };
+        let opening = nearest_blueprint_edge(
+            &parameters,
+            mapping,
+            mapping.to_screen([2.0, 0.0]),
+            1.0,
+            OpeningTool::Door,
+        )
+        .unwrap();
+        let mut state = CadSceneState {
+            building_parameters: Some(parameters),
+            building_opening_tool: OpeningTool::Door,
+            ..CadSceneState::default()
+        };
+        add_blueprint_opening(&mut state, opening);
+        assert_eq!(state.building_parameters.as_ref().unwrap().doors.len(), 1);
+        assert_eq!(opening.section_index, 0);
+        assert_eq!(opening.edge_index, 1);
+    }
+
+    #[test]
     fn custom_window_uses_selected_floor_and_configured_dimensions() {
         let mut parameters = BuildingParameters {
             floors: 2,
@@ -2067,6 +2181,14 @@ mod tests {
     }
 
     #[test]
+    fn generator_step_navigation_uses_the_bottom_right_anchor() {
+        let controls = Rect::new(500.0, 80.0, 460.0, 600.0);
+        let navigation = generator_step_navigation_rect(controls);
+        assert_eq!(navigation.x + navigation.w, controls.x + controls.w);
+        assert_eq!(navigation.y + navigation.h, controls.y + controls.h - 8.0);
+    }
+
+    #[test]
     fn blueprint_drag_moves_resizes_and_rotates_selected_sections() {
         let mut parameters = BuildingParameters::default();
         let mapping = BlueprintMapping {
@@ -2140,6 +2262,31 @@ mod tests {
     }
 
     #[test]
+    fn drawing_a_hexagon_keeps_its_dimensions_proportional() {
+        let mut parameters = BuildingParameters {
+            sections: vec![FootprintSection {
+                shape: FootprintShape::Hexagon,
+                ..FootprintSection::default()
+            }],
+            ..BuildingParameters::default()
+        };
+        update_blueprint_drag(
+            &mut parameters,
+            Some(BlueprintDrag::Place {
+                shape: FootprintShape::Hexagon,
+                start: [0.0, 0.0],
+                section_index: 0,
+            }),
+            BlueprintMapping {
+                center: Vec2::ZERO,
+                scale: 1.0,
+            },
+            vec2(5.0, 3.0),
+        );
+        assert_eq!(parameters.sections[0].width, parameters.sections[0].depth);
+    }
+
+    #[test]
     fn attached_sections_share_the_clicked_edge_and_resize_outward() {
         let parameters = BuildingParameters::default();
         let source = perimeter_edges(&parameters).unwrap()[0];
@@ -2150,6 +2297,9 @@ mod tests {
         ] {
             let (section, edge_index, width_unit, depth_unit, resize_depth) =
                 create_attached_section(shape, source).unwrap();
+            if shape == FootprintShape::Hexagon {
+                assert_eq!(section.width, section.depth);
+            }
             let base_width = section.width;
             let base_depth = section.depth;
             let mut attached = parameters.clone();
@@ -2183,7 +2333,70 @@ mod tests {
                 vec2(start[0], start[1]) + outward * 5.0,
             );
             assert_eq!(perimeter_edges(&attached).unwrap().len(), expected_edges);
+            if shape == FootprintShape::Hexagon {
+                assert_eq!(attached.sections[1].width, attached.sections[1].depth);
+            } else if shape == FootprintShape::Triangle {
+                assert!(
+                    (attached.sections[1].depth
+                        - attached.sections[1].width * 3.0_f32.sqrt() * 0.5)
+                        .abs()
+                        < 0.001
+                );
+            }
         }
+    }
+
+    #[test]
+    fn attached_hexagons_remain_regular_on_every_rectangle_edge() {
+        let parameters = BuildingParameters::default();
+        for source in perimeter_edges(&parameters).unwrap() {
+            let (section, edge_index, _, _, _) =
+                create_attached_section(FootprintShape::Hexagon, source).unwrap();
+            assert!((section.width - section.depth).abs() < 0.001);
+            let mut attached = parameters.clone();
+            attached.sections.push(section);
+            assert_eq!(perimeter_edges(&attached).unwrap().len(), 8);
+            let section_points = footprint_section_points(&attached.sections[1]);
+            let edge_start = Vec2::from_array(section_points[edge_index]);
+            let edge_end =
+                Vec2::from_array(section_points[(edge_index + 1) % section_points.len()]);
+            assert!((edge_start.distance(edge_end) - source.length).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn attached_triangles_keep_equilateral_proportions_on_every_rectangle_edge() {
+        let parameters = BuildingParameters::default();
+        for source in perimeter_edges(&parameters).unwrap() {
+            let (section, edge_index, _, _, _) =
+                create_attached_section(FootprintShape::Triangle, source).unwrap();
+            assert!((section.depth - section.width * 3.0_f32.sqrt() * 0.5).abs() < 0.001);
+            let mut attached = parameters.clone();
+            attached.sections.push(section);
+            assert_eq!(perimeter_edges(&attached).unwrap().len(), 5);
+            let points = footprint_section_points(&attached.sections[1]);
+            let start = Vec2::from_array(points[edge_index]);
+            let end = Vec2::from_array(points[(edge_index + 1) % points.len()]);
+            assert!((start.distance(end) - source.length).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn overlapping_sections_snap_to_a_complete_shared_edge() {
+        let mut parameters = BuildingParameters {
+            sections: vec![
+                FootprintSection::default(),
+                FootprintSection {
+                    x: 1.0,
+                    ..FootprintSection::default()
+                },
+            ],
+            ..BuildingParameters::default()
+        };
+        assert!(perimeter_edges(&parameters).is_err());
+        assert!(snap_section_to_nearest_shared_edge(&mut parameters, 1));
+        assert_eq!(perimeter_edges(&parameters).unwrap().len(), 6);
+        assert!((parameters.sections[1].x - 4.0).abs() < 0.001);
     }
 
     #[test]
@@ -2197,6 +2410,16 @@ mod tests {
             state.building_generator_step,
             BuildingGeneratorStep::Footprint
         );
+        state
+            .building_parameters
+            .as_mut()
+            .unwrap()
+            .sections
+            .push(FootprintSection {
+                x: 4.0,
+                ..FootprintSection::default()
+            });
+        assert!(advance_to_windows_step(&mut state).is_err());
 
         state
             .building_parameters
@@ -2206,6 +2429,20 @@ mod tests {
             .push(FacadeOpening {
                 section_index: 0,
                 edge_index: 0,
+                floor: 0,
+                offset: 1.0,
+                width: 1.0,
+                height: 2.2,
+                sill: 0.0,
+            });
+        state
+            .building_parameters
+            .as_mut()
+            .unwrap()
+            .doors
+            .push(FacadeOpening {
+                section_index: 1,
+                edge_index: 3,
                 floor: 0,
                 offset: 1.0,
                 width: 1.0,

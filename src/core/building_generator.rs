@@ -245,7 +245,7 @@ fn validate_building_draft_parameters(parameters: &BuildingParameters) -> Result
 
 fn validate_building_parameters_internal(
     parameters: &BuildingParameters,
-    require_door_per_section: bool,
+    require_complete_door_coverage: bool,
 ) -> Result<(), String> {
     if parameters.sections.is_empty() || parameters.sections.len() > MAX_SECTIONS {
         return Err(format!(
@@ -289,7 +289,8 @@ fn validate_building_parameters_internal(
     }
 
     let edges = perimeter_edges(parameters)?;
-    if require_door_per_section {
+    let all_edges = all_section_edges(parameters);
+    if require_complete_door_coverage {
         validate_door_coverage(parameters, &edges)?;
     }
     let regular_window_count = if parameters.windows.mode == WindowMode::Regular {
@@ -319,10 +320,17 @@ fn validate_building_parameters_internal(
             "Building designs are limited to {MAX_GENERATED_OPENINGS} total windows and doors"
         ));
     }
-    for opening in parameters
+    for (opening, opening_edges) in parameters
         .doors
         .iter()
-        .chain(parameters.windows.custom.iter())
+        .map(|opening| (opening, all_edges.as_slice()))
+        .chain(
+            parameters
+                .windows
+                .custom
+                .iter()
+                .map(|opening| (opening, edges.as_slice())),
+        )
     {
         if opening.floor >= parameters.floors {
             return Err(format!(
@@ -342,7 +350,7 @@ fn validate_building_parameters_internal(
         if opening.sill + opening.height > parameters.floor_height {
             return Err("Opening height does not fit within its floor".to_string());
         }
-        let edge = edges
+        let edge = opening_edges
             .iter()
             .find(|edge| {
                 edge.section_index == opening.section_index && edge.edge_index == opening.edge_index
@@ -376,20 +384,100 @@ pub fn validate_building_door_coverage(parameters: &BuildingParameters) -> Resul
 
 fn validate_door_coverage(
     parameters: &BuildingParameters,
-    edges: &[PerimeterEdge],
+    perimeter: &[PerimeterEdge],
 ) -> Result<(), String> {
-    for section_index in 0..parameters.sections.len() {
-        if !parameters.doors.iter().any(|door| {
-            door.section_index == section_index
-                && door.floor == 0
-                && edges.iter().any(|edge| {
+    let all_edges = all_section_edges(parameters);
+    let door_keys = parameters
+        .doors
+        .iter()
+        .filter(|door| door.floor == 0)
+        .filter_map(|door| {
+            all_edges
+                .iter()
+                .find(|edge| {
                     edge.section_index == door.section_index && edge.edge_index == door.edge_index
                 })
-        }) {
+                .map(|edge| edge_key(Vec2::from_array(edge.start), Vec2::from_array(edge.end)))
+        })
+        .collect::<HashSet<_>>();
+    for (section_index, section) in parameters.sections.iter().enumerate() {
+        let points = section_points(section);
+        let has_door = (0..points.len()).any(|edge_index| {
+            door_keys.contains(&edge_key(
+                points[edge_index],
+                points[(edge_index + 1) % points.len()],
+            ))
+        });
+        if !has_door {
             return Err(format!(
-                "Place at least one exterior door on section {}",
+                "Place at least one ground-floor door in section {}",
                 section_index + 1
             ));
+        }
+    }
+
+    let exterior_keys = perimeter
+        .iter()
+        .map(|edge| edge_key(Vec2::from_array(edge.start), Vec2::from_array(edge.end)))
+        .collect::<HashSet<_>>();
+    let edges_by_key =
+        all_edges
+            .iter()
+            .fold(HashMap::<EdgeKey, Vec<usize>>::new(), |mut groups, edge| {
+                groups
+                    .entry(edge_key(
+                        Vec2::from_array(edge.start),
+                        Vec2::from_array(edge.end),
+                    ))
+                    .or_default()
+                    .push(edge.section_index);
+                groups
+            });
+    let mut visited = vec![false; parameters.sections.len()];
+    for root in 0..parameters.sections.len() {
+        if visited[root] {
+            continue;
+        }
+        let mut component = vec![root];
+        visited[root] = true;
+        let mut cursor = 0;
+        while cursor < component.len() {
+            let current = component[cursor];
+            cursor += 1;
+            for owners in edges_by_key.values().filter(|owners| owners.len() == 2) {
+                if owners.contains(&current) {
+                    let neighbor = if owners[0] == current {
+                        owners[1]
+                    } else {
+                        owners[0]
+                    };
+                    if !visited[neighbor] {
+                        visited[neighbor] = true;
+                        component.push(neighbor);
+                    }
+                }
+            }
+        }
+        let has_exterior_door = parameters.doors.iter().any(|door| {
+            door.floor == 0
+                && component.contains(&door.section_index)
+                && all_edges
+                    .iter()
+                    .find(|edge| {
+                        edge.section_index == door.section_index
+                            && edge.edge_index == door.edge_index
+                    })
+                    .is_some_and(|edge| {
+                        exterior_keys.contains(&edge_key(
+                            Vec2::from_array(edge.start),
+                            Vec2::from_array(edge.end),
+                        ))
+                    })
+        });
+        if !has_exterior_door {
+            return Err(
+                "Place at least one ground-floor exterior door in each connected group".to_string(),
+            );
         }
     }
     Ok(())
@@ -432,20 +520,14 @@ pub(crate) fn regular_window_offsets(edge_length: f32, width: f32, minimum_gap: 
 pub fn perimeter_edges(parameters: &BuildingParameters) -> Result<Vec<PerimeterEdge>, String> {
     validate_section_layout(&parameters.sections)?;
     let mut edges = HashMap::<EdgeKey, Vec<PerimeterEdge>>::new();
-    for (section_index, section) in parameters.sections.iter().enumerate() {
-        let points = section_points(section);
-        for edge_index in 0..points.len() {
-            let start = points[edge_index];
-            let end = points[(edge_index + 1) % points.len()];
-            let edge = PerimeterEdge {
-                section_index,
-                edge_index,
-                start: [start.x, start.y],
-                end: [end.x, end.y],
-                length: (end - start).length(),
-            };
-            edges.entry(edge_key(start, end)).or_default().push(edge);
-        }
+    for edge in all_section_edges(parameters) {
+        edges
+            .entry(edge_key(
+                Vec2::from_array(edge.start),
+                Vec2::from_array(edge.end),
+            ))
+            .or_default()
+            .push(edge);
     }
     let mut perimeter = Vec::new();
     for matching in edges.into_values() {
@@ -460,6 +542,28 @@ pub fn perimeter_edges(parameters: &BuildingParameters) -> Result<Vec<PerimeterE
     Ok(perimeter)
 }
 
+fn all_section_edges(parameters: &BuildingParameters) -> Vec<PerimeterEdge> {
+    parameters
+        .sections
+        .iter()
+        .enumerate()
+        .flat_map(|(section_index, section)| {
+            let points = section_points(section);
+            (0..points.len()).map(move |edge_index| {
+                let start = points[edge_index];
+                let end = points[(edge_index + 1) % points.len()];
+                PerimeterEdge {
+                    section_index,
+                    edge_index,
+                    start: [start.x, start.y],
+                    end: [end.x, end.y],
+                    length: (end - start).length(),
+                }
+            })
+        })
+        .collect()
+}
+
 pub fn footprint_section_points(section: &FootprintSection) -> Vec<[f32; 2]> {
     section_points(section)
         .into_iter()
@@ -469,7 +573,17 @@ pub fn footprint_section_points(section: &FootprintSection) -> Vec<[f32; 2]> {
 
 pub fn generate_building(parameters: &BuildingParameters) -> Result<GeneratedBuilding, String> {
     validate_building_parameters(parameters)?;
-    let perimeter = perimeter_edges(parameters)?;
+    let mut wall_groups = Vec::<(PerimeterEdge, Vec<PerimeterEdge>)>::new();
+    for edge in all_section_edges(parameters) {
+        let key = edge_key(Vec2::from_array(edge.start), Vec2::from_array(edge.end));
+        if let Some((_, owners)) = wall_groups.iter_mut().find(|(first, _)| {
+            edge_key(Vec2::from_array(first.start), Vec2::from_array(first.end)) == key
+        }) {
+            owners.push(edge);
+        } else {
+            wall_groups.push((edge, vec![edge]));
+        }
+    }
     let wall_height = parameters.floors as f32 * parameters.floor_height;
     let mut builder = MeshBuilder::default();
 
@@ -483,22 +597,35 @@ pub fn generate_building(parameters: &BuildingParameters) -> Result<GeneratedBui
     }
 
     let mut edge_vertices = BTreeMap::<PointKey, Vec3>::new();
-    for edge in &perimeter {
-        edge_vertices.insert(
-            point_key(Vec2::from_array(edge.start)),
-            Vec3::new(edge.start[0], 0.0, edge.start[1]),
-        );
-        edge_vertices.insert(
-            point_key(Vec2::from_array(edge.end)),
-            Vec3::new(edge.end[0], 0.0, edge.end[1]),
-        );
-        let mut openings = openings_for_edge(parameters, edge);
+    for (edge, owners) in wall_groups {
+        let is_exterior = owners.len() == 1;
+        if is_exterior {
+            edge_vertices.insert(
+                point_key(Vec2::from_array(edge.start)),
+                Vec3::new(edge.start[0], 0.0, edge.start[1]),
+            );
+            edge_vertices.insert(
+                point_key(Vec2::from_array(edge.end)),
+                Vec3::new(edge.end[0], 0.0, edge.end[1]),
+            );
+        }
+        let mut openings = if is_exterior {
+            openings_for_edge(parameters, &edge)
+        } else {
+            interior_door_openings(parameters, &edge, &owners)
+        };
         openings.sort_by(|a, b| a.start.total_cmp(&b.start));
         validate_opening_overlaps(&openings)?;
-        builder.set_group(&format!("Section {} Walls", edge.section_index + 1));
-        add_wall(&mut builder, edge, wall_height, &openings);
-        for opening in openings.iter().filter(|opening| opening.window) {
-            add_window_pane(&mut builder, edge, opening);
+        if is_exterior {
+            builder.set_group(&format!("Section {} Walls", edge.section_index + 1));
+        } else {
+            builder.set_group("Interior Walls");
+        }
+        add_wall(&mut builder, &edge, wall_height, &openings);
+        if is_exterior {
+            for opening in openings.iter().filter(|opening| opening.window) {
+                add_window_pane(&mut builder, &edge, opening);
+            }
         }
     }
 
@@ -671,7 +798,7 @@ fn validate_section_layout(sections: &[FootprintSection]) -> Result<(), String> 
             for point in left {
                 if point_strictly_inside(*point, right) {
                     return Err(
-                        "Footprint sections cannot overlap; move sections to meet at edges"
+                        "Footprint sections must meet at complete edges without overlapping"
                             .to_string(),
                     );
                 }
@@ -679,7 +806,7 @@ fn validate_section_layout(sections: &[FootprintSection]) -> Result<(), String> 
             for point in right {
                 if point_strictly_inside(*point, left) {
                     return Err(
-                        "Footprint sections cannot overlap; move sections to meet at edges"
+                        "Footprint sections must meet at complete edges without overlapping"
                             .to_string(),
                     );
                 }
@@ -692,7 +819,7 @@ fn validate_section_layout(sections: &[FootprintSection]) -> Result<(), String> 
                     let d = right[(right_edge + 1) % right.len()];
                     if segments_properly_intersect(a, b, c, d) {
                         return Err(
-                            "Footprint sections cannot overlap; move sections to meet at edges"
+                            "Footprint sections must meet at complete edges without overlapping"
                                 .to_string(),
                         );
                     }
@@ -839,6 +966,37 @@ fn openings_for_edge(parameters: &BuildingParameters, edge: &PerimeterEdge) -> V
         }
     }
     openings
+}
+
+fn interior_door_openings(
+    parameters: &BuildingParameters,
+    wall: &PerimeterEdge,
+    owners: &[PerimeterEdge],
+) -> Vec<Opening> {
+    parameters
+        .doors
+        .iter()
+        .filter_map(|door| {
+            let door_edge = owners.iter().find(|edge| {
+                edge.section_index == door.section_index && edge.edge_index == door.edge_index
+            })?;
+            let same_direction = Vec2::from_array(door_edge.start)
+                .distance(Vec2::from_array(wall.start))
+                <= EDGE_EPSILON;
+            let offset = if same_direction {
+                door.offset
+            } else {
+                wall.length - door.offset - door.width
+            };
+            Some(Opening {
+                start: offset,
+                end: offset + door.width,
+                bottom: door.floor as f32 * parameters.floor_height + door.sill,
+                top: door.floor as f32 * parameters.floor_height + door.sill + door.height,
+                window: false,
+            })
+        })
+        .collect()
 }
 
 fn validate_opening_overlaps(openings: &[Opening]) -> Result<(), String> {
@@ -1141,16 +1299,24 @@ mod tests {
     }
 
     #[test]
-    fn every_footprint_section_requires_a_perimeter_door_to_generate() {
+    fn building_requires_an_exterior_door_even_with_multiple_sections() {
         let mut parameters = BuildingParameters::default();
         assert!(
             validate_building_parameters(&parameters)
                 .unwrap_err()
-                .contains("section 1")
+                .contains("door in section 1")
         );
         assert!(generate_building(&parameters).is_err());
 
-        add_doors_for_uncovered_sections(&mut parameters);
+        parameters.doors.push(FacadeOpening {
+            section_index: 0,
+            edge_index: 0,
+            floor: 0,
+            offset: 1.0,
+            width: 1.0,
+            height: 2.2,
+            sill: 0.0,
+        });
         assert!(validate_building_parameters(&parameters).is_ok());
 
         let mut upper_floor_door = parameters.clone();
@@ -1161,10 +1327,68 @@ mod tests {
             x: 4.0,
             ..FootprintSection::default()
         });
+        parameters.doors.push(FacadeOpening {
+            section_index: 1,
+            edge_index: 3,
+            floor: 0,
+            offset: 1.0,
+            width: 1.0,
+            height: 2.2,
+            sill: 0.0,
+        });
+        assert!(validate_building_door_coverage(&parameters).is_ok());
+    }
+
+    #[test]
+    fn connected_sections_allow_internal_doors_but_each_group_needs_an_exterior_exit() {
+        let mut parameters = BuildingParameters {
+            sections: vec![
+                FootprintSection::default(),
+                FootprintSection {
+                    x: 4.0,
+                    ..FootprintSection::default()
+                },
+            ],
+            windows: WindowSettings {
+                mode: WindowMode::None,
+                ..WindowSettings::default()
+            },
+            ..BuildingParameters::default()
+        };
+        parameters.doors.extend([
+            FacadeOpening {
+                section_index: 0,
+                edge_index: 0,
+                floor: 0,
+                offset: 1.0,
+                width: 1.0,
+                height: 2.2,
+                sill: 0.0,
+            },
+            FacadeOpening {
+                section_index: 1,
+                edge_index: 3,
+                floor: 0,
+                offset: 1.0,
+                width: 1.0,
+                height: 2.2,
+                sill: 0.0,
+            },
+        ]);
+        let generated = generate_building(&parameters).unwrap();
+        let interior_walls = generated
+            .metadata
+            .groups
+            .iter()
+            .find(|group| group.name == "Interior Walls")
+            .unwrap();
+        assert!(interior_walls.faces.len() > 2);
+
+        parameters.doors.remove(0);
         assert!(
-            validate_building_door_coverage(&parameters)
+            validate_building_parameters(&parameters)
                 .unwrap_err()
-                .contains("section 2")
+                .contains("connected group")
         );
     }
 

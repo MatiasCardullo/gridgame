@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -11,7 +11,8 @@ const MAX_SECTIONS: usize = 32;
 const MAX_FLOORS: u8 = 16;
 const MAX_GENERATED_OPENINGS: usize = 512;
 const MAX_DIMENSION: f32 = 100.0;
-const EDGE_EPSILON: f32 = 0.0001;
+const MAX_FOOTPRINT_DIMENSION: f32 = 500.0;
+const EDGE_EPSILON: f32 = 0.001;
 const WALL_COLOR: Color = Color::from_rgba(205, 190, 160, 255);
 const ROOF_COLOR: Color = Color::from_rgba(110, 108, 104, 255);
 const COLUMN_COLOR: Color = Color::from_rgba(155, 145, 128, 255);
@@ -148,17 +149,14 @@ pub struct PerimeterEdge {
     pub length: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct PointKey(i64, i64);
+
 #[derive(Clone, Debug)]
 pub struct GeneratedBuilding {
     pub mesh: EditableMesh,
     pub metadata: FaceMetadata,
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-struct PointKey(i64, i64);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct EdgeKey(PointKey, PointKey);
 
 #[derive(Clone, Copy)]
 struct Opening {
@@ -272,8 +270,8 @@ fn validate_building_parameters_internal(
                 index + 1
             ));
         }
-        validate_dimension(section.width, "Footprint width")?;
-        validate_dimension(section.depth, "Footprint depth")?;
+        validate_footprint_dimension(section.width, "Footprint width")?;
+        validate_footprint_dimension(section.depth, "Footprint depth")?;
     }
 
     validate_dimension(parameters.windows.spacing, "Window spacing")?;
@@ -387,7 +385,7 @@ fn validate_door_coverage(
     perimeter: &[PerimeterEdge],
 ) -> Result<(), String> {
     let all_edges = all_section_edges(parameters);
-    let door_keys = parameters
+    let door_edges = parameters
         .doors
         .iter()
         .filter(|door| door.floor == 0)
@@ -397,16 +395,22 @@ fn validate_door_coverage(
                 .find(|edge| {
                     edge.section_index == door.section_index && edge.edge_index == door.edge_index
                 })
-                .map(|edge| edge_key(Vec2::from_array(edge.start), Vec2::from_array(edge.end)))
+                .copied()
         })
-        .collect::<HashSet<_>>();
+        .collect::<Vec<_>>();
     for (section_index, section) in parameters.sections.iter().enumerate() {
         let points = section_points(section);
         let has_door = (0..points.len()).any(|edge_index| {
-            door_keys.contains(&edge_key(
-                points[edge_index],
-                points[(edge_index + 1) % points.len()],
-            ))
+            let start = points[edge_index];
+            let end = points[(edge_index + 1) % points.len()];
+            door_edges.iter().any(|door_edge| {
+                same_edge(
+                    start,
+                    end,
+                    Vec2::from_array(door_edge.start),
+                    Vec2::from_array(door_edge.end),
+                )
+            })
         });
         if !has_door {
             return Err(format!(
@@ -416,23 +420,22 @@ fn validate_door_coverage(
         }
     }
 
-    let exterior_keys = perimeter
-        .iter()
-        .map(|edge| edge_key(Vec2::from_array(edge.start), Vec2::from_array(edge.end)))
-        .collect::<HashSet<_>>();
-    let edges_by_key =
-        all_edges
-            .iter()
-            .fold(HashMap::<EdgeKey, Vec<usize>>::new(), |mut groups, edge| {
-                groups
-                    .entry(edge_key(
-                        Vec2::from_array(edge.start),
-                        Vec2::from_array(edge.end),
-                    ))
-                    .or_default()
-                    .push(edge.section_index);
-                groups
-            });
+    let mut connected_sections = vec![Vec::new(); parameters.sections.len()];
+    for (index, edge) in all_edges.iter().enumerate() {
+        for other in &all_edges[index + 1..] {
+            if edge.section_index != other.section_index
+                && same_edge(
+                    Vec2::from_array(edge.start),
+                    Vec2::from_array(edge.end),
+                    Vec2::from_array(other.start),
+                    Vec2::from_array(other.end),
+                )
+            {
+                connected_sections[edge.section_index].push(other.section_index);
+                connected_sections[other.section_index].push(edge.section_index);
+            }
+        }
+    }
     let mut visited = vec![false; parameters.sections.len()];
     for root in 0..parameters.sections.len() {
         if visited[root] {
@@ -444,17 +447,10 @@ fn validate_door_coverage(
         while cursor < component.len() {
             let current = component[cursor];
             cursor += 1;
-            for owners in edges_by_key.values().filter(|owners| owners.len() == 2) {
-                if owners.contains(&current) {
-                    let neighbor = if owners[0] == current {
-                        owners[1]
-                    } else {
-                        owners[0]
-                    };
-                    if !visited[neighbor] {
-                        visited[neighbor] = true;
-                        component.push(neighbor);
-                    }
+            for &neighbor in &connected_sections[current] {
+                if !visited[neighbor] {
+                    visited[neighbor] = true;
+                    component.push(neighbor);
                 }
             }
         }
@@ -468,10 +464,14 @@ fn validate_door_coverage(
                             && edge.edge_index == door.edge_index
                     })
                     .is_some_and(|edge| {
-                        exterior_keys.contains(&edge_key(
-                            Vec2::from_array(edge.start),
-                            Vec2::from_array(edge.end),
-                        ))
+                        perimeter.iter().any(|exterior| {
+                            same_edge(
+                                Vec2::from_array(edge.start),
+                                Vec2::from_array(edge.end),
+                                Vec2::from_array(exterior.start),
+                                Vec2::from_array(exterior.end),
+                            )
+                        })
                     })
         });
         if !has_exterior_door {
@@ -487,6 +487,15 @@ fn validate_dimension(value: f32, label: &str) -> Result<(), String> {
     if !value.is_finite() || value <= 0.0 || value > MAX_DIMENSION {
         return Err(format!(
             "{label} must be greater than 0 and at most {MAX_DIMENSION}"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_footprint_dimension(value: f32, label: &str) -> Result<(), String> {
+    if !value.is_finite() || value <= 0.0 || value > MAX_FOOTPRINT_DIMENSION {
+        return Err(format!(
+            "{label} must be greater than 0 and at most {MAX_FOOTPRINT_DIMENSION}"
         ));
     }
     Ok(())
@@ -519,23 +528,33 @@ pub(crate) fn regular_window_offsets(edge_length: f32, width: f32, minimum_gap: 
 
 pub fn perimeter_edges(parameters: &BuildingParameters) -> Result<Vec<PerimeterEdge>, String> {
     validate_section_layout(&parameters.sections)?;
-    let mut edges = HashMap::<EdgeKey, Vec<PerimeterEdge>>::new();
-    for edge in all_section_edges(parameters) {
-        edges
-            .entry(edge_key(
-                Vec2::from_array(edge.start),
-                Vec2::from_array(edge.end),
-            ))
-            .or_default()
-            .push(edge);
-    }
+    let edges = all_section_edges(parameters);
+    let mut matched = vec![false; edges.len()];
     let mut perimeter = Vec::new();
-    for matching in edges.into_values() {
+    for index in 0..edges.len() {
+        if matched[index] {
+            continue;
+        }
+        let edge = edges[index];
+        let matching = (index..edges.len())
+            .filter(|&other_index| {
+                same_edge(
+                    Vec2::from_array(edge.start),
+                    Vec2::from_array(edge.end),
+                    Vec2::from_array(edges[other_index].start),
+                    Vec2::from_array(edges[other_index].end),
+                )
+            })
+            .collect::<Vec<_>>();
         if matching.len() > 2 {
             return Err("Three or more footprint sections share the same edge".to_string());
         }
         if matching.len() == 1 {
-            perimeter.push(matching[0]);
+            perimeter.push(edge);
+        } else {
+            for match_index in matching {
+                matched[match_index] = true;
+            }
         }
     }
     perimeter.sort_by_key(|edge| (edge.section_index, edge.edge_index));
@@ -575,9 +594,13 @@ pub fn generate_building(parameters: &BuildingParameters) -> Result<GeneratedBui
     validate_building_parameters(parameters)?;
     let mut wall_groups = Vec::<(PerimeterEdge, Vec<PerimeterEdge>)>::new();
     for edge in all_section_edges(parameters) {
-        let key = edge_key(Vec2::from_array(edge.start), Vec2::from_array(edge.end));
         if let Some((_, owners)) = wall_groups.iter_mut().find(|(first, _)| {
-            edge_key(Vec2::from_array(first.start), Vec2::from_array(first.end)) == key
+            same_edge(
+                Vec2::from_array(first.start),
+                Vec2::from_array(first.end),
+                Vec2::from_array(edge.start),
+                Vec2::from_array(edge.end),
+            )
         }) {
             owners.push(edge);
         } else {
@@ -764,13 +787,9 @@ fn section_points(section: &FootprintSection) -> Vec<Vec2> {
         .collect()
 }
 
-fn edge_key(start: Vec2, end: Vec2) -> EdgeKey {
-    let mut a = point_key(start);
-    let mut b = point_key(end);
-    if (a.0, a.1) > (b.0, b.1) {
-        std::mem::swap(&mut a, &mut b);
-    }
-    EdgeKey(a, b)
+fn same_edge(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
+    (a.distance(c) <= EDGE_EPSILON && b.distance(d) <= EDGE_EPSILON)
+        || (a.distance(d) <= EDGE_EPSILON && b.distance(c) <= EDGE_EPSILON)
 }
 
 fn point_key(point: Vec2) -> PointKey {
@@ -786,13 +805,27 @@ fn validate_section_layout(sections: &[FootprintSection]) -> Result<(), String> 
         for right_index in left_index + 1..polygons.len() {
             let left = &polygons[left_index];
             let right = &polygons[right_index];
-            let left_edges = (0..left.len())
-                .map(|index| edge_key(left[index], left[(index + 1) % left.len()]))
-                .collect::<HashSet<_>>();
-            let right_edges = (0..right.len())
-                .map(|index| edge_key(right[index], right[(index + 1) % right.len()]))
-                .collect::<HashSet<_>>();
-            if left_edges == right_edges {
+            let same_shape = left.len() == right.len()
+                && (0..left.len()).all(|left_edge| {
+                    let a = left[left_edge];
+                    let b = left[(left_edge + 1) % left.len()];
+                    (0..right.len()).any(|right_edge| {
+                        same_edge(
+                            a,
+                            b,
+                            right[right_edge],
+                            right[(right_edge + 1) % right.len()],
+                        )
+                    })
+                })
+                && (0..right.len()).all(|right_edge| {
+                    let c = right[right_edge];
+                    let d = right[(right_edge + 1) % right.len()];
+                    (0..left.len()).any(|left_edge| {
+                        same_edge(c, d, left[left_edge], left[(left_edge + 1) % left.len()])
+                    })
+                });
+            if same_shape {
                 return Err("Footprint sections cannot occupy the same space".to_string());
             }
             for point in left {
@@ -823,8 +856,7 @@ fn validate_section_layout(sections: &[FootprintSection]) -> Result<(), String> 
                                 .to_string(),
                         );
                     }
-                    if collinear_overlap_length(a, b, c, d) > EDGE_EPSILON
-                        && edge_key(a, b) != edge_key(c, d)
+                    if collinear_overlap_length(a, b, c, d) > EDGE_EPSILON && !same_edge(a, b, c, d)
                     {
                         return Err(
                             "Adjacent footprint sections must share a complete edge".to_string()
@@ -869,9 +901,10 @@ fn point_strictly_inside(point: Vec2, polygon: &[Vec2]) -> bool {
 fn point_on_segment(point: Vec2, start: Vec2, end: Vec2) -> bool {
     let segment = end - start;
     let relative = point - start;
-    segment.perp_dot(relative).abs() <= EDGE_EPSILON
-        && relative.dot(segment) >= -EDGE_EPSILON
-        && relative.dot(segment) <= segment.length_squared() + EDGE_EPSILON
+    let tolerance = EDGE_EPSILON * segment.length().max(f32::EPSILON);
+    segment.perp_dot(relative).abs() <= tolerance
+        && relative.dot(segment) >= -tolerance
+        && relative.dot(segment) <= segment.length_squared() + tolerance
 }
 
 fn point_on_segment_interior(point: Vec2, start: Vec2, end: Vec2) -> bool {
@@ -886,14 +919,17 @@ fn segments_properly_intersect(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
     let ab_d = cross(a, b, d);
     let cd_a = cross(c, d, a);
     let cd_b = cross(c, d, b);
-    ((ab_c > EDGE_EPSILON && ab_d < -EDGE_EPSILON) || (ab_c < -EDGE_EPSILON && ab_d > EDGE_EPSILON))
-        && ((cd_a > EDGE_EPSILON && cd_b < -EDGE_EPSILON)
-            || (cd_a < -EDGE_EPSILON && cd_b > EDGE_EPSILON))
+    let ab_tolerance = EDGE_EPSILON * (b - a).length().max(f32::EPSILON);
+    let cd_tolerance = EDGE_EPSILON * (d - c).length().max(f32::EPSILON);
+    ((ab_c > ab_tolerance && ab_d < -ab_tolerance) || (ab_c < -ab_tolerance && ab_d > ab_tolerance))
+        && ((cd_a > cd_tolerance && cd_b < -cd_tolerance)
+            || (cd_a < -cd_tolerance && cd_b > cd_tolerance))
 }
 
 fn collinear_overlap_length(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> f32 {
     let ab = b - a;
-    if ab.perp_dot(c - a).abs() > EDGE_EPSILON || ab.perp_dot(d - a).abs() > EDGE_EPSILON {
+    let tolerance = EDGE_EPSILON * ab.length().max(f32::EPSILON);
+    if ab.perp_dot(c - a).abs() > tolerance || ab.perp_dot(d - a).abs() > tolerance {
         return 0.0;
     }
     let axis = if ab.x.abs() >= ab.y.abs() { 0 } else { 1 };
@@ -1500,6 +1536,28 @@ mod tests {
         parameters.windows.custom.clear();
         parameters.sections[0].width = f32::NAN;
         assert!(validate_building_parameters(&parameters).is_err());
+    }
+
+    #[test]
+    fn footprint_dimensions_are_limited_by_the_500_meter_grid() {
+        let parameters = BuildingParameters {
+            sections: vec![FootprintSection {
+                width: 500.0,
+                depth: 500.0,
+                ..FootprintSection::default()
+            }],
+            ..BuildingParameters::default()
+        };
+        assert!(validate_building_draft_parameters(&parameters).is_ok());
+
+        let oversized = BuildingParameters {
+            sections: vec![FootprintSection {
+                width: 500.5,
+                ..FootprintSection::default()
+            }],
+            ..BuildingParameters::default()
+        };
+        assert!(validate_building_draft_parameters(&oversized).is_err());
     }
 
     #[test]

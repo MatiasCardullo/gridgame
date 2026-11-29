@@ -444,59 +444,126 @@ fn blueprint_mapping(parameters: &BuildingParameters, canvas: Rect) -> Blueprint
     let extent = max - min + vec2(3.0, 3.0);
     let scale = ((canvas.w - 28.0) / extent.x.max(1.0))
         .min((canvas.h - 28.0) / extent.y.max(1.0))
-        .clamp(8.0, 42.0);
+        .clamp(blueprint_minimum_scale(canvas), 42.0);
     BlueprintMapping {
         center: vec2(canvas.x + canvas.w * 0.5, canvas.y + canvas.h * 0.5) - center_world * scale,
         scale,
     }
 }
 
-fn draw_meter_ruler(ctx: &FrameContext, canvas: Rect, pixels_per_meter: f32) {
-    let meters = 5;
-    let step = pixels_per_meter.min((canvas.w - 24.0).max(0.0) / meters as f32);
+fn blueprint_grid_interval_meters(pixels_per_meter: f32) -> f32 {
+    match pixels_per_meter {
+        scale if scale >= 20.0 => 1.0,
+        scale if scale >= 10.0 => 2.0,
+        scale if scale >= 4.0 => 5.0,
+        scale if scale >= 2.0 => 10.0,
+        _ => 20.0,
+    }
+}
+
+fn blueprint_minimum_scale(grid_area: Rect) -> f32 {
+    grid_area.w.max(grid_area.h) / 500.0
+}
+
+fn zoom_blueprint_mapping(
+    mapping: BlueprintMapping,
+    cursor: Vec2,
+    wheel: f32,
+    min_scale: f32,
+) -> BlueprintMapping {
+    let world_anchor = mapping.to_world(cursor);
+    let scale = (mapping.scale * (wheel * 0.01).exp()).clamp(min_scale, 100.0);
+    BlueprintMapping {
+        center: cursor - vec2(world_anchor[0], world_anchor[1]) * scale,
+        scale,
+    }
+}
+
+fn blueprint_ruler_value(tick: usize, interval_meters: f32) -> f32 {
+    tick as f32 * interval_meters
+}
+
+fn draw_blueprint_rulers(
+    ctx: &FrameContext,
+    canvas: Rect,
+    grid_area: Rect,
+    pixels_per_meter: f32,
+    interval_meters: f32,
+) {
+    let step = pixels_per_meter * interval_meters;
     if step < 4.0 {
         return;
     }
-    let left = canvas.x + 12.0;
-    let baseline = canvas.y + 48.0;
+    let bottom = canvas.y + canvas.h;
+    let left = canvas.x + 34.0;
+    let ruler_bottom = bottom - 24.0;
     draw_rectangle(
-        left - 5.0,
-        canvas.y + 28.0,
-        step * meters as f32 + 34.0,
+        canvas.x,
+        ruler_bottom,
+        canvas.w,
+        24.0,
+        Color::from_rgba(15, 36, 50, 230),
+    );
+    draw_rectangle(
+        canvas.x,
+        canvas.y,
         34.0,
+        canvas.h,
         Color::from_rgba(15, 36, 50, 230),
     );
     draw_line(
         left,
-        baseline,
-        left + step * meters as f32,
-        baseline,
-        2.0,
+        ruler_bottom,
+        canvas.x + canvas.w,
+        ruler_bottom,
+        1.5,
         WHITE,
     );
-    let label_stride = if step < 22.0 { meters } else { 1 };
-    for meter in 0..=meters {
-        let x = left + meter as f32 * step;
-        let is_labeled = meter % label_stride == 0 || meter == meters;
-        let tick_height = if is_labeled { 9.0 } else { 5.0 };
-        draw_line(x, baseline - tick_height, x, baseline + 2.0, 1.5, WHITE);
-        if is_labeled {
-            let label = if meter == 0 || meter == meters {
-                format!("{meter} m")
-            } else {
-                format!("{meter}")
-            };
-            let label_width = label.chars().count() as f32 * ctx.font_sm * 0.55;
-            let label_x = (x - label_width * 0.5)
-                .clamp(canvas.x + 2.0, canvas.x + canvas.w - label_width - 2.0);
+    draw_line(left, canvas.y, left, ruler_bottom, 1.5, WHITE);
+
+    let right = grid_area.x + grid_area.w;
+    let horizontal_label_stride = (22.0 / step).ceil().max(1.0) as usize;
+    let mut x = grid_area.x;
+    let mut tick = 0usize;
+    while x <= right {
+        let labeled = tick % horizontal_label_stride == 0;
+        let tick_height = if labeled { 8.0 } else { 4.0 };
+        draw_line(x, ruler_bottom, x, ruler_bottom + tick_height, 1.0, WHITE);
+        if labeled {
+            let meter_value = blueprint_ruler_value(tick, interval_meters);
+            let label = format!("{meter_value:.0}");
             draw_text(
                 &label,
-                label_x,
-                baseline + 15.0,
+                (x + 2.0).min(canvas.x + canvas.w - 22.0),
+                bottom - 5.0,
                 ctx.font_sm,
                 ctx.colors_rt.text_primary,
             );
         }
+        x += step;
+        tick += 1;
+    }
+
+    let vertical_label_stride = (22.0 / step).ceil().max(1.0) as usize;
+    let mut y = ruler_bottom;
+    let mut tick = 0usize;
+    while y >= canvas.y {
+        let labeled = tick % vertical_label_stride == 0;
+        let tick_width = if labeled { 8.0 } else { 4.0 };
+        draw_line(left - tick_width, y, left, y, 1.0, WHITE);
+        if labeled {
+            let meter_value = blueprint_ruler_value(tick, interval_meters);
+            let label = format!("{meter_value:.0}");
+            draw_text(
+                &label,
+                canvas.x + 2.0,
+                (y - 2.0).max(canvas.y + ctx.font_sm),
+                ctx.font_sm,
+                ctx.colors_rt.text_primary,
+            );
+        }
+        y -= step;
+        tick += 1;
     }
 }
 
@@ -574,52 +641,72 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
         canvas.h,
         Color::from_rgba(15, 36, 50, 255),
     );
-    let drawing_area = Rect::new(
-        canvas.x + 4.0,
-        canvas.y + 62.0,
-        canvas.w - 8.0,
-        canvas.h - 94.0,
-    );
+    let grid_area = Rect::new(canvas.x + 34.0, canvas.y, canvas.w - 34.0, canvas.h - 24.0);
     let mapping = state
         .building_blueprint_view
         .map(|view| BlueprintMapping {
             center: view.center,
             scale: view.scale,
         })
-        .unwrap_or_else(|| blueprint_mapping(parameters, drawing_area));
-    update_blueprint_drag(
+        .unwrap_or_else(|| blueprint_mapping(parameters, grid_area));
+    let mut mapping = mapping;
+    let (_, wheel) = mouse_wheel();
+    if canvas.contains(ctx.mouse) && wheel.abs() > 0.001 {
+        mapping = zoom_blueprint_mapping(
+            mapping,
+            ctx.mouse,
+            wheel,
+            blueprint_minimum_scale(grid_area),
+        );
+    }
+    let grid_interval = blueprint_grid_interval_meters(mapping.scale);
+    if canvas.contains(ctx.mouse) && wheel.abs() > 0.001 {
+        state.building_blueprint_view = Some(BlueprintView {
+            center: mapping.center,
+            scale: mapping.scale,
+        });
+    }
+    let layout_valid = update_blueprint_drag(
         parameters,
         state.building_blueprint_drag,
         mapping,
         ctx.mouse,
     );
-    let grid_step = mapping.scale;
-    let mut x = canvas.x + (mapping.center.x - canvas.x).rem_euclid(grid_step);
-    while x < canvas.x + canvas.w {
+    if layout_valid {
+        if state.error.as_deref() == Some("Sections cannot overlap or intersect") {
+            state.error = None;
+        }
+    } else {
+        state.error = Some("Sections cannot overlap or intersect".to_string());
+    }
+    let grid_step = mapping.scale * grid_interval;
+    let mut x = grid_area.x;
+    while x <= grid_area.x + grid_area.w {
         draw_line(
             x,
-            canvas.y,
+            grid_area.y,
             x,
-            canvas.y + canvas.h,
+            grid_area.y + grid_area.h,
             1.0,
             Color::from_rgba(40, 74, 91, 150),
         );
         x += grid_step;
     }
-    let mut y = canvas.y + (mapping.center.y - canvas.y).rem_euclid(grid_step);
-    while y < canvas.y + canvas.h {
+    let bottom = grid_area.y + grid_area.h;
+    let mut y = bottom;
+    while y >= grid_area.y {
         draw_line(
-            canvas.x,
+            grid_area.x,
             y,
-            canvas.x + canvas.w,
+            grid_area.x + grid_area.w,
             y,
             1.0,
             Color::from_rgba(40, 74, 91, 150),
         );
-        y += grid_step;
+        y -= grid_step;
     }
 
-    draw_meter_ruler(ctx, canvas, mapping.scale);
+    draw_blueprint_rulers(ctx, canvas, grid_area, mapping.scale, grid_interval);
     let window_markers = if state.building_generator_step == BuildingGeneratorStep::Windows {
         preview_window_openings(parameters)
     } else {
@@ -724,7 +811,7 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
             _ => None,
         };
         if let Some(section_index) = section_index {
-            snap_section_to_nearest_shared_edge(parameters, section_index);
+            snap_section_to_nearest_shared_edge(parameters, section_index, 14.0 / mapping.scale);
         }
         state.building_blueprint_drag = None;
         state.building_blueprint_view = None;
@@ -740,56 +827,67 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
             } else {
                 let source = nearest_blueprint_perimeter_edge(parameters, mapping, ctx.mouse, 14.0)
                     .map(|(edge, _)| edge);
-                let section_index = parameters.sections.len();
-                if let Some(source) = source {
+                let placement = if let Some(source) = source {
                     match create_attached_section(shape, source) {
                         Ok((section, edge_index, width_unit, depth_unit, resize_depth)) => {
                             let base_width = section.width;
                             let base_depth = section.depth;
-                            parameters.sections.push(section);
-                            state.building_blueprint_drag = Some(BlueprintDrag::PlaceAdjacent {
-                                start: world_point,
-                                section_index,
-                                source,
-                                edge_index,
-                                base_width,
-                                base_depth,
-                                width_unit,
-                                depth_unit,
-                                resize_depth,
-                            });
+                            try_add_blueprint_section(parameters, section).map(|section_index| {
+                                (
+                                    section_index,
+                                    BlueprintDrag::PlaceAdjacent {
+                                        start: world_point,
+                                        section_index,
+                                        source,
+                                        edge_index,
+                                        base_width,
+                                        base_depth,
+                                        width_unit,
+                                        depth_unit,
+                                        resize_depth,
+                                    },
+                                )
+                            })
                         }
-                        Err(error) => {
-                            state.error = Some(error);
-                            return;
-                        }
+                        Err(error) => Err(error),
                     }
                 } else {
                     let center = snap_blueprint_point(world_point);
                     let (width, depth) = default_footprint_dimensions(shape);
-                    parameters.sections.push(FootprintSection {
+                    let section = FootprintSection {
                         shape,
                         x: center[0],
                         z: center[1],
                         width,
                         depth,
                         ..FootprintSection::default()
-                    });
-                    state.building_blueprint_drag = Some(BlueprintDrag::Place {
-                        shape,
-                        start: world_point,
-                        section_index,
-                    });
+                    };
+                    try_add_blueprint_section(parameters, section).map(|section_index| {
+                        (
+                            section_index,
+                            BlueprintDrag::Place {
+                                shape,
+                                start: world_point,
+                                section_index,
+                            },
+                        )
+                    })
+                };
+                match placement {
+                    Ok((section_index, drag)) => {
+                        state.building_blueprint_drag = Some(drag);
+                        state.building_selected_section = Some(section_index);
+                        state.building_blueprint_view = Some(BlueprintView {
+                            center: mapping.center,
+                            scale: mapping.scale,
+                        });
+                        state.building_pending_shape = None;
+                        state.building_opening_tool = OpeningTool::None;
+                        state.building_notice = None;
+                        state.error = None;
+                    }
+                    Err(error) => state.error = Some(error),
                 }
-                state.building_selected_section = Some(section_index);
-                state.building_blueprint_view = Some(BlueprintView {
-                    center: mapping.center,
-                    scale: mapping.scale,
-                });
-                state.building_pending_shape = None;
-                state.building_opening_tool = OpeningTool::None;
-                state.building_notice = None;
-                state.error = None;
             }
         } else if (state.building_opening_tool == OpeningTool::Door
             && state.building_generator_step == BuildingGeneratorStep::Footprint)
@@ -1058,7 +1156,7 @@ fn create_attached_section(
     let scale = source.length / edge_length;
     section.width *= scale;
     section.depth *= scale;
-    if section.width > 100.0 || section.depth > 100.0 {
+    if section.width > 500.0 || section.depth > 500.0 {
         return Err("The attached edge is too long for the selected footprint shape".to_string());
     }
     let local_points = footprint_section_points(&section);
@@ -1072,6 +1170,17 @@ fn create_attached_section(
     Ok((section, edge_index, width_unit, depth_unit, resize_depth))
 }
 
+fn try_add_blueprint_section(
+    parameters: &mut BuildingParameters,
+    section: FootprintSection,
+) -> Result<usize, String> {
+    let mut candidate = parameters.clone();
+    candidate.sections.push(section.clone());
+    perimeter_edges(&candidate)?;
+    parameters.sections.push(section);
+    Ok(parameters.sections.len() - 1)
+}
+
 fn default_footprint_dimensions(shape: FootprintShape) -> (f32, f32) {
     match shape {
         FootprintShape::Rectangle => (4.0, 4.0),
@@ -1083,8 +1192,9 @@ fn default_footprint_dimensions(shape: FootprintShape) -> (f32, f32) {
 fn snap_section_to_nearest_shared_edge(
     parameters: &mut BuildingParameters,
     moving_index: usize,
+    max_distance: f32,
 ) -> bool {
-    if perimeter_edges(parameters).is_ok() || moving_index >= parameters.sections.len() {
+    if moving_index >= parameters.sections.len() {
         return false;
     }
 
@@ -1116,7 +1226,7 @@ fn snap_section_to_nearest_shared_edge(
                         continue;
                     }
                     let distance = delta.length();
-                    if distance > 5.0
+                    if distance > max_distance
                         || best.is_some_and(|(best_distance, _)| distance >= best_distance)
                     {
                         continue;
@@ -1169,10 +1279,18 @@ fn update_blueprint_drag(
     drag: Option<BlueprintDrag>,
     mapping: BlueprintMapping,
     mouse: Vec2,
-) {
+) -> bool {
     let Some(drag) = drag else {
-        return;
+        return true;
     };
+    let section_index = match drag {
+        BlueprintDrag::Place { section_index, .. }
+        | BlueprintDrag::PlaceAdjacent { section_index, .. }
+        | BlueprintDrag::Move { section_index, .. }
+        | BlueprintDrag::Resize { section_index, .. }
+        | BlueprintDrag::Rotate { section_index, .. } => section_index,
+    };
+    let previous_section = parameters.sections.get(section_index).cloned();
     let current = mapping.to_world(mouse);
     match drag {
         BlueprintDrag::Place {
@@ -1186,12 +1304,12 @@ fn update_blueprint_drag(
                 let width = if delta[0].abs() < 1.0 {
                     default_width
                 } else {
-                    (delta[0].abs() * 2.0).clamp(2.0, 20.0)
+                    (delta[0].abs() * 2.0).clamp(2.0, 500.0)
                 };
                 let depth = if delta[1].abs() < 1.0 {
                     default_depth
                 } else {
-                    (delta[1].abs() * 2.0).clamp(2.0, 20.0)
+                    (delta[1].abs() * 2.0).clamp(2.0, 500.0)
                 };
                 let center = if delta[0].abs() < 1.0 && delta[1].abs() < 1.0 {
                     snap_blueprint_point(start)
@@ -1205,7 +1323,7 @@ fn update_blueprint_drag(
                     section.width = diameter;
                     section.depth = diameter;
                 } else if shape == FootprintShape::Triangle {
-                    let side = width.max(depth / (3.0_f32.sqrt() * 0.5));
+                    let side = width.max(depth / (3.0_f32.sqrt() * 0.5)).min(500.0);
                     section.width = (side * 2.0).round() * 0.5;
                     section.depth = (side * 3.0_f32.sqrt() * 0.5 * 2.0).round() * 0.5;
                 } else {
@@ -1231,44 +1349,44 @@ fn update_blueprint_drag(
                 FootprintShape::Triangle | FootprintShape::Hexagon
             ) {
                 attach_section_edge(section, source, edge_index);
-                return;
-            }
-            let source_start = Vec2::from_array(source.start);
-            let source_direction = Vec2::from_array(source.end) - source_start;
-            let direction = source_direction.normalize_or_zero();
-            let outward = vec2(direction.y, -direction.x);
-            let delta = vec2(current[0] - start[0], current[1] - start[1]);
-            let requested_depth = delta.dot(outward);
-            if resize_depth {
-                let min_depth = 2.0_f32.min(source.length / depth_unit.abs().max(0.001));
-                let max_depth = (source.length / depth_unit.abs().max(0.001)).min(100.0);
-                let depth = if requested_depth <= 0.5 {
-                    base_depth
-                } else {
-                    (requested_depth * 2.0).round() * 0.5
-                }
-                .clamp(min_depth, max_depth);
-                let remaining = (source.length.powi(2) - (depth_unit * depth).powi(2))
-                    .max(0.0)
-                    .sqrt();
-                section.depth = depth;
-                section.width = (remaining / width_unit.abs().max(0.001)).clamp(0.5, 100.0);
             } else {
-                let min_width = 2.0_f32.min(source.length / width_unit.abs().max(0.001));
-                let max_width = (source.length / width_unit.abs().max(0.001)).min(100.0);
-                let width = if requested_depth <= 0.5 {
-                    base_width
+                let source_start = Vec2::from_array(source.start);
+                let source_direction = Vec2::from_array(source.end) - source_start;
+                let direction = source_direction.normalize_or_zero();
+                let outward = vec2(direction.y, -direction.x);
+                let delta = vec2(current[0] - start[0], current[1] - start[1]);
+                let requested_depth = delta.dot(outward);
+                if resize_depth {
+                    let min_depth = 2.0_f32.min(source.length / depth_unit.abs().max(0.001));
+                    let max_depth = (source.length / depth_unit.abs().max(0.001)).min(500.0);
+                    let depth = if requested_depth <= 0.5 {
+                        base_depth
+                    } else {
+                        (requested_depth * 2.0).round() * 0.5
+                    }
+                    .clamp(min_depth, max_depth);
+                    let remaining = (source.length.powi(2) - (depth_unit * depth).powi(2))
+                        .max(0.0)
+                        .sqrt();
+                    section.depth = depth;
+                    section.width = (remaining / width_unit.abs().max(0.001)).clamp(0.5, 500.0);
                 } else {
-                    (requested_depth * 2.0).round() * 0.5
+                    let min_width = 2.0_f32.min(source.length / width_unit.abs().max(0.001));
+                    let max_width = (source.length / width_unit.abs().max(0.001)).min(500.0);
+                    let width = if requested_depth <= 0.5 {
+                        base_width
+                    } else {
+                        (requested_depth * 2.0).round() * 0.5
+                    }
+                    .clamp(min_width, max_width);
+                    let remaining = (source.length.powi(2) - (width_unit * width).powi(2))
+                        .max(0.0)
+                        .sqrt();
+                    section.width = width;
+                    section.depth = (remaining / depth_unit.abs().max(0.001)).clamp(0.5, 500.0);
                 }
-                .clamp(min_width, max_width);
-                let remaining = (source.length.powi(2) - (width_unit * width).powi(2))
-                    .max(0.0)
-                    .sqrt();
-                section.width = width;
-                section.depth = (remaining / depth_unit.abs().max(0.001)).clamp(0.5, 100.0);
+                attach_section_edge(section, source, edge_index);
             }
-            attach_section_edge(section, source, edge_index);
         }
         BlueprintDrag::Move {
             section_index,
@@ -1301,12 +1419,12 @@ fn update_blueprint_drag(
                     section.width = ((width + delta) * 2.0)
                         .round()
                         .mul_add(0.5, 0.0)
-                        .clamp(2.0, 20.0);
+                        .clamp(2.0, 500.0);
                 } else {
                     section.depth = ((depth + delta) * 2.0)
                         .round()
                         .mul_add(0.5, 0.0)
-                        .clamp(2.0, 20.0);
+                        .clamp(2.0, 500.0);
                 }
                 let changed = if resize_width {
                     section.width - width
@@ -1334,6 +1452,11 @@ fn update_blueprint_drag(
             }
         }
     }
+    let layout_valid = perimeter_edges(parameters).is_ok();
+    if !layout_valid && let Some(previous_section) = previous_section {
+        parameters.sections[section_index] = previous_section;
+    }
+    layout_valid
 }
 
 fn nearest_blueprint_edge(
@@ -1543,47 +1666,58 @@ pub(super) fn handle_building_generator_keys(state: &mut CadSceneState) {
 
     let control = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
     let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-    let section = &mut parameters.sections[index];
-    if control {
-        let rotation_delta = if is_key_pressed(KeyCode::Left) {
-            Some(-15.0)
+    let previous_section = parameters.sections[index].clone();
+    let changed = {
+        let section = &mut parameters.sections[index];
+        if control {
+            let rotation_delta = if is_key_pressed(KeyCode::Left) {
+                Some(-15.0)
+            } else if is_key_pressed(KeyCode::Right) {
+                Some(15.0)
+            } else {
+                None
+            };
+            if let Some(delta) = rotation_delta {
+                section.rotation_degrees = (section.rotation_degrees + delta).rem_euclid(360.0);
+                true
+            } else {
+                false
+            }
+        } else if shift {
+            if is_key_pressed(KeyCode::Left) {
+                section.width = (section.width - 0.5).max(2.0);
+            } else if is_key_pressed(KeyCode::Right) {
+                section.width = (section.width + 0.5).min(500.0);
+            } else if is_key_pressed(KeyCode::Up) {
+                section.depth = (section.depth - 0.5).max(2.0);
+            } else if is_key_pressed(KeyCode::Down) {
+                section.depth = (section.depth + 0.5).min(500.0);
+            } else {
+                return;
+            }
+            true
+        } else if is_key_pressed(KeyCode::Left) {
+            section.x -= 0.5;
+            true
         } else if is_key_pressed(KeyCode::Right) {
-            Some(15.0)
-        } else {
-            None
-        };
-        if let Some(delta) = rotation_delta {
-            section.rotation_degrees = (section.rotation_degrees + delta).rem_euclid(360.0);
-            state.error = None;
-        }
-    } else if shift {
-        if is_key_pressed(KeyCode::Left) {
-            section.width = (section.width - 0.5).max(2.0);
-        } else if is_key_pressed(KeyCode::Right) {
-            section.width = (section.width + 0.5).min(20.0);
+            section.x += 0.5;
+            true
         } else if is_key_pressed(KeyCode::Up) {
-            section.depth = (section.depth - 0.5).max(2.0);
+            section.z -= 0.5;
+            true
         } else if is_key_pressed(KeyCode::Down) {
-            section.depth = (section.depth + 0.5).min(20.0);
+            section.z += 0.5;
+            true
         } else {
-            return;
+            false
         }
-        state.error = None;
-    } else {
-        let movement = if is_key_pressed(KeyCode::Left) {
-            Some((-0.5, 0.0))
-        } else if is_key_pressed(KeyCode::Right) {
-            Some((0.5, 0.0))
-        } else if is_key_pressed(KeyCode::Up) {
-            Some((0.0, -0.5))
-        } else if is_key_pressed(KeyCode::Down) {
-            Some((0.0, 0.5))
+    };
+    if changed {
+        if let Err(error) = perimeter_edges(parameters) {
+            parameters.sections[index] = previous_section;
+            state.error = Some(error);
         } else {
-            None
-        };
-        if let Some((dx, dz)) = movement {
-            section.x += dx;
-            section.z += dz;
+            state.building_blueprint_view = None;
             state.error = None;
         }
     }
@@ -2180,6 +2314,71 @@ mod tests {
     }
 
     #[test]
+    fn blueprint_rulers_start_at_zero_and_label_interval_multiples() {
+        for interval_meters in [1.0, 2.0, 5.0, 10.0, 20.0] {
+            assert_eq!(blueprint_ruler_value(0, interval_meters), 0.0);
+            assert_eq!(
+                blueprint_ruler_value(5, interval_meters),
+                interval_meters * 5.0
+            );
+        }
+    }
+
+    #[test]
+    fn blueprint_grid_intervals_expand_as_zoom_scale_decreases() {
+        assert_eq!(blueprint_grid_interval_meters(30.0), 1.0);
+        assert_eq!(blueprint_grid_interval_meters(15.0), 2.0);
+        assert_eq!(blueprint_grid_interval_meters(8.0), 5.0);
+        assert_eq!(blueprint_grid_interval_meters(3.0), 10.0);
+        assert_eq!(blueprint_grid_interval_meters(1.0), 20.0);
+
+        let area = Rect::new(0.0, 0.0, 450.0, 620.0);
+        assert!((blueprint_minimum_scale(area) * 500.0 - 620.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn blueprint_auto_fit_centers_and_fits_resized_sections() {
+        let parameters = BuildingParameters {
+            sections: vec![FootprintSection {
+                width: 120.0,
+                depth: 80.0,
+                ..FootprintSection::default()
+            }],
+            ..BuildingParameters::default()
+        };
+        let canvas = Rect::new(50.0, 40.0, 500.0, 400.0);
+        let mapping = blueprint_mapping(&parameters, canvas);
+        let points = footprint_section_points(&parameters.sections[0]);
+        let screen_points = points
+            .iter()
+            .map(|&point| mapping.to_screen(point))
+            .collect::<Vec<_>>();
+        assert!(screen_points.iter().all(|point| {
+            point.x >= canvas.x
+                && point.x <= canvas.x + canvas.w
+                && point.y >= canvas.y
+                && point.y <= canvas.y + canvas.h
+        }));
+        let center = mapping.to_screen([0.0, 0.0]);
+        assert!((center.x - (canvas.x + canvas.w * 0.5)).abs() < 0.001);
+        assert!((center.y - (canvas.y + canvas.h * 0.5)).abs() < 0.001);
+    }
+
+    #[test]
+    fn blueprint_zoom_is_incremental_and_keeps_the_cursor_world_point_fixed() {
+        let mapping = BlueprintMapping {
+            center: vec2(120.0, 340.0),
+            scale: 24.0,
+        };
+        let cursor = vec2(250.0, 180.0);
+        let world_point = mapping.to_world(cursor);
+        let zoomed = zoom_blueprint_mapping(mapping, cursor, 1.0, 1.0);
+        assert!(zoomed.scale > mapping.scale);
+        assert!(zoomed.scale < mapping.scale * 1.02);
+        assert!(zoomed.to_screen(world_point).distance(cursor) < 0.001);
+    }
+
+    #[test]
     fn blueprint_drag_moves_resizes_and_rotates_selected_sections() {
         let mut parameters = BuildingParameters::default();
         let mapping = BlueprintMapping {
@@ -2385,9 +2584,93 @@ mod tests {
             ..BuildingParameters::default()
         };
         assert!(perimeter_edges(&parameters).is_err());
-        assert!(snap_section_to_nearest_shared_edge(&mut parameters, 1));
+        assert!(snap_section_to_nearest_shared_edge(&mut parameters, 1, 5.0));
         assert_eq!(perimeter_edges(&parameters).unwrap().len(), 6);
         assert!((parameters.sections[1].x - 4.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn adding_an_overlapping_section_is_rejected() {
+        let mut parameters = BuildingParameters::default();
+        let result = try_add_blueprint_section(
+            &mut parameters,
+            FootprintSection {
+                x: 1.0,
+                ..FootprintSection::default()
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(parameters.sections.len(), 1);
+    }
+
+    #[test]
+    fn dragging_a_section_cannot_leave_it_overlapping_another() {
+        let mut parameters = BuildingParameters {
+            sections: vec![
+                FootprintSection::default(),
+                FootprintSection {
+                    x: 8.0,
+                    ..FootprintSection::default()
+                },
+            ],
+            ..BuildingParameters::default()
+        };
+        let mapping = BlueprintMapping {
+            center: Vec2::ZERO,
+            scale: 1.0,
+        };
+        update_blueprint_drag(
+            &mut parameters,
+            Some(BlueprintDrag::Move {
+                section_index: 1,
+                start: [8.0, 0.0],
+                origin: [8.0, 0.0],
+            }),
+            mapping,
+            vec2(1.0, 0.0),
+        );
+        assert!((parameters.sections[1].x - 8.0).abs() < 0.001);
+        assert!(perimeter_edges(&parameters).is_ok());
+    }
+
+    #[test]
+    fn attached_rectangle_can_resize_beyond_one_hundred_meters() {
+        let mut parameters = BuildingParameters::default();
+        parameters.sections[0].x = 240.0;
+        parameters.sections[0].z = -110.0;
+        parameters.sections[0].width = 300.0;
+        parameters.sections[0].rotation_degrees = 37.0;
+        let source = perimeter_edges(&parameters).unwrap()[0];
+        let (section, edge_index, width_unit, depth_unit, resize_depth) =
+            create_attached_section(FootprintShape::Rectangle, source).unwrap();
+        let section_index = try_add_blueprint_section(&mut parameters, section).unwrap();
+        let start = (Vec2::from_array(source.start) + Vec2::from_array(source.end)) * 0.5;
+        let direction =
+            (Vec2::from_array(source.end) - Vec2::from_array(source.start)).normalize_or_zero();
+        let outward = vec2(direction.y, -direction.x);
+        let base_width = parameters.sections[section_index].width;
+        let base_depth = parameters.sections[section_index].depth;
+        update_blueprint_drag(
+            &mut parameters,
+            Some(BlueprintDrag::PlaceAdjacent {
+                start: [start.x, start.y],
+                section_index,
+                source,
+                edge_index,
+                base_width,
+                base_depth,
+                width_unit,
+                depth_unit,
+                resize_depth,
+            }),
+            BlueprintMapping {
+                center: Vec2::ZERO,
+                scale: 1.0,
+            },
+            start + outward * 150.0,
+        );
+        assert!(parameters.sections[section_index].depth > 100.0);
+        assert!(perimeter_edges(&parameters).is_ok());
     }
 
     #[test]

@@ -19,6 +19,153 @@ pub struct UiButtonColors {
     pub text: Color,
 }
 
+pub trait UiComponent {
+    type Response;
+
+    fn draw(&self, mouse: Vec2) -> Self::Response;
+}
+
+pub struct UiButton<'a> {
+    pub rect: Rect,
+    pub label: &'a str,
+    pub font_size: f32,
+    pub colors: UiButtonColors,
+}
+
+impl<'a> UiButton<'a> {
+    pub fn new(rect: Rect, label: &'a str, font_size: f32, colors: UiButtonColors) -> Self {
+        Self {
+            rect,
+            label,
+            font_size,
+            colors,
+        }
+    }
+}
+
+impl UiComponent for UiButton<'_> {
+    type Response = (bool, bool);
+
+    fn draw(&self, mouse: Vec2) -> Self::Response {
+        let (clicked, hovered) = draw_control_background(
+            self.rect,
+            self.rect,
+            mouse,
+            self.colors.base,
+            self.colors.hover,
+            self.colors.border,
+            1.5,
+        );
+        let text_dim = measure_text(self.label, None, self.font_size as u16, 1.0);
+        draw_text(
+            self.label,
+            self.rect.x + (self.rect.w - text_dim.width) * 0.5,
+            self.rect.y + (self.rect.h + text_dim.height) * 0.5 - 4.0,
+            self.font_size,
+            self.colors.text,
+        );
+        (clicked, hovered)
+    }
+}
+
+pub struct UiCheckbox<'a> {
+    pub rect: Rect,
+    pub checked: bool,
+    pub label: &'a str,
+    pub font_size: f32,
+    pub colors: UiButtonColors,
+}
+
+impl<'a> UiCheckbox<'a> {
+    pub fn new(
+        rect: Rect,
+        checked: bool,
+        label: &'a str,
+        font_size: f32,
+        colors: UiButtonColors,
+    ) -> Self {
+        Self {
+            rect,
+            checked,
+            label,
+            font_size,
+            colors,
+        }
+    }
+}
+
+impl UiComponent for UiCheckbox<'_> {
+    type Response = (bool, bool);
+
+    fn draw(&self, mouse: Vec2) -> Self::Response {
+        let box_rect = Rect::new(self.rect.x, self.rect.y, 20.0, 20.0);
+        let (clicked, hovered) = draw_control_background(
+            box_rect,
+            self.rect,
+            mouse,
+            self.colors.base,
+            self.colors.hover,
+            self.colors.border,
+            1.5,
+        );
+        if self.checked {
+            draw_line(
+                box_rect.x + 4.0,
+                box_rect.y + 10.0,
+                box_rect.x + 9.0,
+                box_rect.y + 15.0,
+                2.0,
+                self.colors.text,
+            );
+            draw_line(
+                box_rect.x + 9.0,
+                box_rect.y + 15.0,
+                box_rect.x + 16.0,
+                box_rect.y + 5.0,
+                2.0,
+                self.colors.text,
+            );
+        }
+        let text_dim = measure_text(self.label, None, self.font_size as u16, 1.0);
+        draw_text(
+            self.label,
+            box_rect.x + 28.0,
+            self.rect.y + (20.0 + text_dim.height) * 0.5 - 3.0,
+            self.font_size,
+            self.colors.text,
+        );
+        (clicked, hovered)
+    }
+}
+
+pub fn draw_component<T: UiComponent>(component: &T, mouse: Vec2) -> T::Response {
+    component.draw(mouse)
+}
+
+pub(super) fn draw_control_background(
+    rect: Rect,
+    hit_rect: Rect,
+    mouse: Vec2,
+    base: Color,
+    hover_color: Color,
+    border: Color,
+    line_thickness: f32,
+) -> (bool, bool) {
+    let hovered = hit_rect.contains(mouse);
+    draw_rectangle(
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        if hovered { hover_color } else { base },
+    );
+    draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, line_thickness, border);
+    (
+        hovered && is_mouse_button_pressed(MouseButton::Left),
+        hovered,
+    )
+}
+
 // Window frame styling options.
 #[derive(Clone, Copy, Debug)]
 pub struct WindowStyle {
@@ -86,19 +233,7 @@ pub fn ui_button(
     font_size: f32,
     colors: UiButtonColors,
 ) -> (bool, bool) {
-    let hover = rect.contains(mouse);
-    let base = if hover { colors.hover } else { colors.base };
-    draw_rectangle(rect.x, rect.y, rect.w, rect.h, base);
-    draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5, colors.border);
-    let text_dim = measure_text(label, None, font_size as u16, 1.0);
-    draw_text(
-        label,
-        rect.x + (rect.w - text_dim.width) * 0.5,
-        rect.y + (rect.h + text_dim.height) * 0.5 - 4.0,
-        font_size,
-        colors.text,
-    );
-    (hover && is_mouse_button_pressed(MouseButton::Left), hover)
+    draw_component(&UiButton::new(rect, label, font_size, colors), mouse)
 }
 
 pub fn ui_checkbox(
@@ -109,45 +244,10 @@ pub fn ui_checkbox(
     font_size: f32,
     colors: UiButtonColors,
 ) -> (bool, bool) {
-    let box_rect = Rect::new(rect.x, rect.y, 20.0, 20.0);
-    let hover = rect.contains(mouse);
-    let fill = if hover { colors.hover } else { colors.base };
-    draw_rectangle(box_rect.x, box_rect.y, box_rect.w, box_rect.h, fill);
-    draw_rectangle_lines(
-        box_rect.x,
-        box_rect.y,
-        box_rect.w,
-        box_rect.h,
-        1.5,
-        colors.border,
-    );
-    if checked {
-        draw_line(
-            box_rect.x + 4.0,
-            box_rect.y + 10.0,
-            box_rect.x + 9.0,
-            box_rect.y + 15.0,
-            2.0,
-            colors.text,
-        );
-        draw_line(
-            box_rect.x + 9.0,
-            box_rect.y + 15.0,
-            box_rect.x + 16.0,
-            box_rect.y + 5.0,
-            2.0,
-            colors.text,
-        );
-    }
-    let text_dim = measure_text(label, None, font_size as u16, 1.0);
-    draw_text(
-        label,
-        box_rect.x + 28.0,
-        rect.y + (20.0 + text_dim.height) * 0.5 - 3.0,
-        font_size,
-        colors.text,
-    );
-    (hover && is_mouse_button_pressed(MouseButton::Left), hover)
+    draw_component(
+        &UiCheckbox::new(rect, checked, label, font_size, colors),
+        mouse,
+    )
 }
 
 // Draw a horizontal progress bar with background and fill colors.

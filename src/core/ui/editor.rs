@@ -1,6 +1,6 @@
 use macroquad::prelude::*;
 
-use super::{UiButtonColors, ui_button};
+use super::{UiButtonColors, draw_control_background, ui_button};
 
 #[derive(Clone, Copy, Debug)]
 pub struct UiValueStepperLayout {
@@ -64,21 +64,29 @@ pub fn draw_editor_list_row(
     selected_color: Color,
     colors: UiButtonColors,
 ) -> (bool, bool) {
-    let hovered = rect.contains(mouse);
     let fill = if selected {
         selected_color
-    } else if hovered {
-        colors.hover
     } else {
         colors.base
     };
-    let border = if selected {
+    let hover_fill = if selected {
         selected_color
     } else {
-        colors.border
+        colors.hover
     };
-    draw_rectangle(rect.x, rect.y, rect.w, rect.h, fill);
-    draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.0, border);
+    let (clicked, hovered) = draw_control_background(
+        rect,
+        rect,
+        mouse,
+        fill,
+        hover_fill,
+        if selected {
+            selected_color
+        } else {
+            colors.border
+        },
+        1.0,
+    );
     draw_text(
         label,
         rect.x + 10.0,
@@ -86,10 +94,7 @@ pub fn draw_editor_list_row(
         font_size,
         colors.text,
     );
-    (
-        hovered && is_mouse_button_pressed(MouseButton::Left),
-        hovered,
-    )
+    (clicked, hovered)
 }
 
 pub fn draw_editor_action_button(
@@ -101,21 +106,10 @@ pub fn draw_editor_action_button(
     active_color: Color,
     colors: UiButtonColors,
 ) -> (bool, bool) {
-    let hovered = rect.contains(mouse);
-    draw_rectangle(
-        rect.x,
-        rect.y,
-        rect.w,
-        rect.h,
-        if active {
-            active_color
-        } else if hovered {
-            colors.hover
-        } else {
-            colors.base
-        },
-    );
-    draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.0, colors.border);
+    let fill = if active { active_color } else { colors.base };
+    let hover_fill = if active { active_color } else { colors.hover };
+    let (clicked, hovered) =
+        draw_control_background(rect, rect, mouse, fill, hover_fill, colors.border, 1.0);
     let text_width = measure_text(label, None, font_size as u16, 1.0).width;
     draw_text(
         label,
@@ -124,8 +118,5 @@ pub fn draw_editor_action_button(
         font_size,
         colors.text,
     );
-    (
-        hovered && is_mouse_button_pressed(MouseButton::Left),
-        hovered,
-    )
+    (clicked, hovered)
 }

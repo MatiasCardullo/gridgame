@@ -1,6 +1,8 @@
 use macroquad::prelude::*;
 
-use crate::core::ui::{draw_log_panel, draw_panel_frame, draw_progress_bar, ui_button};
+use crate::core::ui::{
+    UiButton, draw_component, draw_log_panel, draw_panel_frame, draw_progress_bar,
+};
 use crate::core::{Axial, FrameContext, PlacedBlock, Scene, TileData, Unit, save_map};
 use std::collections::HashMap;
 
@@ -42,12 +44,9 @@ pub fn run(
     } else {
         "Planet"
     };
-    let (clicked_planet, _) = ui_button(
-        rect_planet,
-        planet_label,
+    let (clicked_planet, _) = draw_component(
+        &UiButton::new(rect_planet, planet_label, ctx.font_md, ctx.button_colors),
         ctx.mouse,
-        ctx.font_md,
-        ctx.button_colors,
     );
     if clicked_planet {
         *scene = Scene::Planet;
@@ -55,12 +54,9 @@ pub fn run(
     y += btn_h + 12.0;
 
     let rect_cfg = Rect::new((screen_width() - btn_w) * 0.5, y, btn_w, btn_h);
-    let (clicked_cfg, _) = ui_button(
-        rect_cfg,
-        "Configuracion",
+    let (clicked_cfg, _) = draw_component(
+        &UiButton::new(rect_cfg, "Configuracion", ctx.font_md, ctx.button_colors),
         ctx.mouse,
-        ctx.font_md,
-        ctx.button_colors,
     );
     if clicked_cfg {
         *scene = Scene::Config;
@@ -68,19 +64,19 @@ pub fn run(
     y += btn_h + 12.0;
 
     let rect_cad = Rect::new((screen_width() - btn_w) * 0.5, y, btn_w, btn_h);
-    let (clicked_cad, _) = ui_button(rect_cad, "CAD", ctx.mouse, ctx.font_md, ctx.button_colors);
+    let (clicked_cad, _) = draw_component(
+        &UiButton::new(rect_cad, "CAD", ctx.font_md, ctx.button_colors),
+        ctx.mouse,
+    );
     if clicked_cad {
         *scene = Scene::Cad;
     }
     y += btn_h + 12.0;
 
     let rect_exit = Rect::new((screen_width() - btn_w) * 0.5, y, btn_w, btn_h);
-    let (clicked_exit, _) = ui_button(
-        rect_exit,
-        "Salir",
+    let (clicked_exit, _) = draw_component(
+        &UiButton::new(rect_exit, "Salir", ctx.font_md, ctx.button_colors),
         ctx.mouse,
-        ctx.font_md,
-        ctx.button_colors,
     );
     if clicked_exit {
         if !blocks.is_empty() || !tiles.is_empty() {

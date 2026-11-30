@@ -147,6 +147,7 @@ pub struct PerimeterEdge {
     pub start: [f32; 2],
     pub end: [f32; 2],
     pub length: f32,
+    pub edge_offset: f32,
 }
 
 pub fn maximum_window_width(parameters: &BuildingParameters) -> f32 {
@@ -184,7 +185,7 @@ pub fn roof_access_door_supported(
     };
     edges.iter().any(|neighbor| {
         neighbor.section_index != section_index
-            && same_edge(
+            && segments_share_boundary(
                 Vec2::from_array(edge.start),
                 Vec2::from_array(edge.end),
                 Vec2::from_array(neighbor.start),
@@ -218,7 +219,7 @@ pub fn roof_exposed_window_supported(
     edges.iter().any(|neighbor| {
         neighbor.section_index != section_index
             && parameters.sections[neighbor.section_index].floors <= floor
-            && same_edge(
+            && segments_share_boundary(
                 Vec2::from_array(edge.start),
                 Vec2::from_array(edge.end),
                 Vec2::from_array(neighbor.start),
@@ -451,10 +452,7 @@ fn validate_building_parameters_internal(
                 opening.section_index + 1
             ));
         }
-        let is_exterior_edge = edges.iter().any(|perimeter_edge| {
-            perimeter_edge.section_index == opening.section_index
-                && perimeter_edge.edge_index == opening.edge_index
-        });
+        let is_exterior_edge = opening_overlaps_perimeter(opening, &edges);
         if is_window
             && !is_exterior_edge
             && !roof_exposed_window_supported(
@@ -522,6 +520,15 @@ fn validate_building_parameters_internal(
     Ok(())
 }
 
+fn opening_overlaps_perimeter(opening: &FacadeOpening, perimeter: &[PerimeterEdge]) -> bool {
+    perimeter.iter().any(|edge| {
+        edge.section_index == opening.section_index
+            && edge.edge_index == opening.edge_index
+            && opening.offset < edge.edge_offset + edge.length - EDGE_EPSILON
+            && edge.edge_offset < opening.offset + opening.width - EDGE_EPSILON
+    })
+}
+
 pub fn validate_building_door_coverage(parameters: &BuildingParameters) -> Result<(), String> {
     let edges = perimeter_edges(parameters)?;
     validate_door_coverage(parameters, &edges)
@@ -571,7 +578,7 @@ fn validate_door_coverage(
     for (index, edge) in all_edges.iter().enumerate() {
         for other in &all_edges[index + 1..] {
             if edge.section_index != other.section_index
-                && same_edge(
+                && segments_share_boundary(
                     Vec2::from_array(edge.start),
                     Vec2::from_array(edge.end),
                     Vec2::from_array(other.start),
@@ -612,12 +619,11 @@ fn validate_door_coverage(
                     })
                     .is_some_and(|edge| {
                         perimeter.iter().any(|exterior| {
-                            same_edge(
-                                Vec2::from_array(edge.start),
-                                Vec2::from_array(edge.end),
-                                Vec2::from_array(exterior.start),
-                                Vec2::from_array(exterior.end),
-                            )
+                            exterior.section_index == edge.section_index
+                                && exterior.edge_index == edge.edge_index
+                                && door.offset
+                                    < exterior.edge_offset + exterior.length - EDGE_EPSILON
+                                && exterior.edge_offset < door.offset + door.width - EDGE_EPSILON
                         })
                     })
         });
@@ -675,37 +681,86 @@ pub(crate) fn regular_window_offsets(edge_length: f32, width: f32, minimum_gap: 
 
 pub fn perimeter_edges(parameters: &BuildingParameters) -> Result<Vec<PerimeterEdge>, String> {
     validate_section_layout(&parameters.sections)?;
-    let edges = all_section_edges(parameters);
-    let mut matched = vec![false; edges.len()];
+    let edges = split_section_edges(parameters);
     let mut perimeter = Vec::new();
-    for index in 0..edges.len() {
-        if matched[index] {
-            continue;
-        }
-        let edge = edges[index];
-        let matching = (index..edges.len())
-            .filter(|&other_index| {
-                same_edge(
-                    Vec2::from_array(edge.start),
-                    Vec2::from_array(edge.end),
-                    Vec2::from_array(edges[other_index].start),
-                    Vec2::from_array(edges[other_index].end),
-                )
+    for edge in &edges {
+        let matching = edges
+            .iter()
+            .filter(|other| {
+                other.section_index != edge.section_index
+                    && same_edge(
+                        Vec2::from_array(edge.start),
+                        Vec2::from_array(edge.end),
+                        Vec2::from_array(other.start),
+                        Vec2::from_array(other.end),
+                    )
             })
-            .collect::<Vec<_>>();
-        if matching.len() > 2 {
+            .count();
+        if matching > 1 {
             return Err("Three or more footprint sections share the same edge".to_string());
         }
-        if matching.len() == 1 {
-            perimeter.push(edge);
-        } else {
-            for match_index in matching {
-                matched[match_index] = true;
-            }
+        if matching == 0 {
+            perimeter.push(*edge);
         }
     }
-    perimeter.sort_by_key(|edge| (edge.section_index, edge.edge_index));
+    perimeter.sort_by(|left, right| {
+        (left.section_index, left.edge_index)
+            .cmp(&(right.section_index, right.edge_index))
+            .then_with(|| left.edge_offset.total_cmp(&right.edge_offset))
+    });
     Ok(perimeter)
+}
+
+fn split_section_edges(parameters: &BuildingParameters) -> Vec<PerimeterEdge> {
+    let edges = all_section_edges(parameters);
+    let mut segments = Vec::new();
+    for edge in &edges {
+        let start = Vec2::from_array(edge.start);
+        let end = Vec2::from_array(edge.end);
+        let direction = (end - start) / edge.length;
+        let mut offsets = vec![0.0, edge.length];
+        for other in &edges {
+            if other.section_index == edge.section_index
+                || !segments_are_collinear(
+                    start,
+                    end,
+                    Vec2::from_array(other.start),
+                    Vec2::from_array(other.end),
+                )
+            {
+                continue;
+            }
+            for point in [other.start, other.end].map(Vec2::from_array) {
+                let offset = (point - start).dot(direction);
+                if offset > EDGE_EPSILON
+                    && offset < edge.length - EDGE_EPSILON
+                    && point.distance(start + direction * offset) <= EDGE_EPSILON
+                {
+                    offsets.push(offset);
+                }
+            }
+        }
+        offsets.sort_by(f32::total_cmp);
+        offsets.dedup_by(|left, right| (*left - *right).abs() <= EDGE_EPSILON);
+        for pair in offsets.windows(2) {
+            let edge_offset = pair[0];
+            let length = pair[1] - edge_offset;
+            if length <= EDGE_EPSILON {
+                continue;
+            }
+            let segment_start = start + direction * edge_offset;
+            let segment_end = start + direction * pair[1];
+            segments.push(PerimeterEdge {
+                section_index: edge.section_index,
+                edge_index: edge.edge_index,
+                start: [segment_start.x, segment_start.y],
+                end: [segment_end.x, segment_end.y],
+                length,
+                edge_offset,
+            });
+        }
+    }
+    segments
 }
 
 fn all_section_edges(parameters: &BuildingParameters) -> Vec<PerimeterEdge> {
@@ -724,6 +779,7 @@ fn all_section_edges(parameters: &BuildingParameters) -> Vec<PerimeterEdge> {
                     start: [start.x, start.y],
                     end: [end.x, end.y],
                     length: (end - start).length(),
+                    edge_offset: 0.0,
                 }
             })
         })
@@ -745,7 +801,7 @@ pub fn generate_building(parameters: &BuildingParameters) -> Result<GeneratedBui
         .map(|section| section.floors as f32 * parameters.floor_height)
         .collect::<Vec<_>>();
     let mut wall_groups = Vec::<(PerimeterEdge, Vec<PerimeterEdge>)>::new();
-    for edge in all_section_edges(parameters) {
+    for edge in split_section_edges(parameters) {
         if let Some((_, owners)) = wall_groups.iter_mut().find(|(first, _)| {
             same_edge(
                 Vec2::from_array(first.start),
@@ -954,6 +1010,17 @@ fn same_edge(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
         || (a.distance(d) <= EDGE_EPSILON && b.distance(c) <= EDGE_EPSILON)
 }
 
+fn segments_are_collinear(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
+    let ab = b - a;
+    let cd = d - c;
+    ab.perp_dot(cd).abs() <= EDGE_EPSILON * ab.length() * cd.length()
+        && ab.perp_dot(c - a).abs() <= EDGE_EPSILON * ab.length()
+}
+
+fn segments_share_boundary(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
+    segments_are_collinear(a, b, c, d) && collinear_overlap_length(a, b, c, d) > EDGE_EPSILON
+}
+
 fn point_key(point: Vec2) -> PointKey {
     PointKey(
         (point.x / EDGE_EPSILON).round() as i64,
@@ -990,20 +1057,24 @@ fn validate_section_layout(sections: &[FootprintSection]) -> Result<(), String> 
             if same_shape {
                 return Err("Footprint sections cannot occupy the same space".to_string());
             }
+            let shares_boundary = (0..left.len()).any(|left_edge| {
+                (0..right.len()).any(|right_edge| {
+                    segments_share_boundary(
+                        left[left_edge],
+                        left[(left_edge + 1) % left.len()],
+                        right[right_edge],
+                        right[(right_edge + 1) % right.len()],
+                    )
+                })
+            });
             for point in left {
                 if point_strictly_inside(*point, right) {
-                    return Err(
-                        "Footprint sections must meet at complete edges without overlapping"
-                            .to_string(),
-                    );
+                    return Err("Footprint sections cannot overlap".to_string());
                 }
             }
             for point in right {
                 if point_strictly_inside(*point, left) {
-                    return Err(
-                        "Footprint sections must meet at complete edges without overlapping"
-                            .to_string(),
-                    );
+                    return Err("Footprint sections cannot overlap".to_string());
                 }
             }
             for left_edge in 0..left.len() {
@@ -1013,25 +1084,16 @@ fn validate_section_layout(sections: &[FootprintSection]) -> Result<(), String> 
                     let c = right[right_edge];
                     let d = right[(right_edge + 1) % right.len()];
                     if segments_properly_intersect(a, b, c, d) {
-                        return Err(
-                            "Footprint sections must meet at complete edges without overlapping"
-                                .to_string(),
-                        );
+                        return Err("Footprint sections cannot overlap or cross".to_string());
                     }
-                    if collinear_overlap_length(a, b, c, d) > EDGE_EPSILON && !same_edge(a, b, c, d)
+                    if !shares_boundary
+                        && !segments_are_collinear(a, b, c, d)
+                        && (point_on_segment_interior(a, c, d)
+                            || point_on_segment_interior(b, c, d)
+                            || point_on_segment_interior(c, a, b)
+                            || point_on_segment_interior(d, a, b))
                     {
-                        return Err(
-                            "Adjacent footprint sections must share a complete edge".to_string()
-                        );
-                    }
-                    if point_on_segment_interior(a, c, d)
-                        || point_on_segment_interior(b, c, d)
-                        || point_on_segment_interior(c, a, b)
-                        || point_on_segment_interior(d, a, b)
-                    {
-                        return Err(
-                            "Adjacent footprint sections must share a complete edge".to_string()
-                        );
+                        return Err("Footprint sections cannot meet at T-junctions".to_string());
                     }
                 }
             }
@@ -1127,7 +1189,7 @@ fn interior_openings(
                     section_index: owner.section_index,
                     edge_index: owner.edge_index,
                     floor,
-                    offset,
+                    offset: owner.edge_offset + offset,
                     width: parameters.windows.width,
                     height: parameters.windows.height,
                     sill: parameters.windows.sill,
@@ -1155,17 +1217,12 @@ fn interior_openings(
             ) {
                 continue;
             }
-            let same_direction = Vec2::from_array(owner.start)
-                .distance(Vec2::from_array(wall.start))
-                <= EDGE_EPSILON;
-            let offset = if same_direction {
-                candidate.offset
-            } else {
-                wall.length - candidate.offset - candidate.width
+            let Some((start, end)) = opening_interval_on_wall(&candidate, owner, wall) else {
+                continue;
             };
             let opening = Opening {
-                start: offset,
-                end: offset + candidate.width,
+                start,
+                end,
                 bottom: candidate.floor as f32 * parameters.floor_height + candidate.sill,
                 top: candidate.floor as f32 * parameters.floor_height
                     + candidate.sill
@@ -1190,12 +1247,15 @@ fn openings_for_edge(parameters: &BuildingParameters, edge: &PerimeterEdge) -> V
         .filter(|opening| {
             opening.section_index == edge.section_index && opening.edge_index == edge.edge_index
         })
-        .map(|opening| Opening {
-            start: opening.offset,
-            end: opening.offset + opening.width,
-            bottom: opening.floor as f32 * parameters.floor_height + opening.sill,
-            top: opening.floor as f32 * parameters.floor_height + opening.sill + opening.height,
-            window: false,
+        .filter_map(|opening| {
+            let (start, end) = opening_interval_on_wall(opening, edge, edge)?;
+            Some(Opening {
+                start,
+                end,
+                bottom: opening.floor as f32 * parameters.floor_height + opening.sill,
+                top: opening.floor as f32 * parameters.floor_height + opening.sill + opening.height,
+                window: false,
+            })
         })
         .collect::<Vec<_>>();
     match parameters.windows.mode {
@@ -1209,14 +1269,17 @@ fn openings_for_edge(parameters: &BuildingParameters, edge: &PerimeterEdge) -> V
                     opening.section_index == edge.section_index
                         && opening.edge_index == edge.edge_index
                 })
-                .map(|opening| Opening {
-                    start: opening.offset,
-                    end: opening.offset + opening.width,
-                    bottom: opening.floor as f32 * parameters.floor_height + opening.sill,
-                    top: opening.floor as f32 * parameters.floor_height
-                        + opening.sill
-                        + opening.height,
-                    window: true,
+                .filter_map(|opening| {
+                    let (start, end) = opening_interval_on_wall(opening, edge, edge)?;
+                    Some(Opening {
+                        start,
+                        end,
+                        bottom: opening.floor as f32 * parameters.floor_height + opening.sill,
+                        top: opening.floor as f32 * parameters.floor_height
+                            + opening.sill
+                            + opening.height,
+                        window: true,
+                    })
                 }),
         ),
         WindowMode::Regular => {
@@ -1258,23 +1321,38 @@ fn interior_door_openings(
             let door_edge = owners.iter().find(|edge| {
                 edge.section_index == door.section_index && edge.edge_index == door.edge_index
             })?;
-            let same_direction = Vec2::from_array(door_edge.start)
-                .distance(Vec2::from_array(wall.start))
-                <= EDGE_EPSILON;
-            let offset = if same_direction {
-                door.offset
-            } else {
-                wall.length - door.offset - door.width
-            };
+            let (start, end) = opening_interval_on_wall(door, door_edge, wall)?;
             Some(Opening {
-                start: offset,
-                end: offset + door.width,
+                start,
+                end,
                 bottom: door.floor as f32 * parameters.floor_height + door.sill,
                 top: door.floor as f32 * parameters.floor_height + door.sill + door.height,
                 window: false,
             })
         })
         .collect()
+}
+
+fn opening_interval_on_wall(
+    opening: &FacadeOpening,
+    owner: &PerimeterEdge,
+    wall: &PerimeterEdge,
+) -> Option<(f32, f32)> {
+    let start = opening.offset.max(owner.edge_offset);
+    let end = (opening.offset + opening.width).min(owner.edge_offset + owner.length);
+    if end <= start + EDGE_EPSILON {
+        return None;
+    }
+
+    let owner_start = Vec2::from_array(owner.start);
+    let wall_start = Vec2::from_array(wall.start);
+    let local_start = start - owner.edge_offset;
+    let local_end = end - owner.edge_offset;
+    if owner_start.distance(wall_start) <= EDGE_EPSILON {
+        Some((local_start, local_end))
+    } else {
+        Some((wall.length - local_end, wall.length - local_start))
+    }
 }
 
 fn validate_opening_overlaps(openings: &[Opening]) -> Result<(), String> {
@@ -1545,7 +1623,7 @@ mod tests {
                 section_index,
                 edge_index: edge.edge_index,
                 floor: 0,
-                offset: (edge.length - width) * 0.5,
+                offset: edge.edge_offset + (edge.length - width) * 0.5,
                 width,
                 height: 2.2_f32.min(parameters.floor_height),
                 sill: 0.0,
@@ -1719,7 +1797,69 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_sections_and_partial_edge_contacts_are_rejected() {
+    fn openings_only_count_as_exterior_when_their_interval_reaches_the_exterior_wall() {
+        let parameters = BuildingParameters {
+            sections: vec![
+                FootprintSection {
+                    x: -2.0,
+                    width: 4.0,
+                    depth: 4.0,
+                    ..FootprintSection::default()
+                },
+                FootprintSection {
+                    x: 2.0,
+                    z: 1.0,
+                    width: 4.0,
+                    depth: 2.0,
+                    ..FootprintSection::default()
+                },
+            ],
+            ..BuildingParameters::default()
+        };
+        let perimeter = perimeter_edges(&parameters).unwrap();
+        let exterior_window = FacadeOpening {
+            section_index: 0,
+            edge_index: 1,
+            floor: 0,
+            offset: 0.5,
+            width: 1.0,
+            height: 1.0,
+            sill: 1.0,
+        };
+        let interior_window = FacadeOpening {
+            offset: 2.5,
+            ..exterior_window
+        };
+
+        assert!(opening_overlaps_perimeter(&exterior_window, &perimeter));
+        assert!(!opening_overlaps_perimeter(&interior_window, &perimeter));
+    }
+
+    #[test]
+    fn a_triangle_can_join_a_rectangle_along_only_part_of_its_edge() {
+        let parameters = BuildingParameters {
+            sections: vec![
+                FootprintSection {
+                    width: 4.0,
+                    depth: 4.0,
+                    ..FootprintSection::default()
+                },
+                FootprintSection {
+                    shape: FootprintShape::Triangle,
+                    x: 3.732_051,
+                    rotation_degrees: 270.0,
+                    ..FootprintSection::default()
+                },
+            ],
+            ..BuildingParameters::default()
+        };
+
+        assert!(validate_section_layout(&parameters.sections).is_ok());
+        assert_eq!(perimeter_edges(&parameters).unwrap().len(), 7);
+    }
+
+    #[test]
+    fn overlapping_sections_are_rejected_and_partial_edge_contacts_are_supported() {
         let overlap = BuildingParameters {
             sections: vec![
                 FootprintSection {
@@ -1758,7 +1898,26 @@ mod tests {
             },
             ..BuildingParameters::default()
         };
-        assert!(validate_building_parameters(&partial_edge).is_err());
+        assert!(validate_section_layout(&partial_edge.sections).is_ok());
+        let perimeter = perimeter_edges(&partial_edge).unwrap();
+        assert_eq!(perimeter.len(), 8);
+        assert!(perimeter.iter().any(|edge| {
+            edge.section_index == 0
+                && edge.edge_index == 1
+                && (edge.edge_offset - 0.0).abs() < EDGE_EPSILON
+                && (edge.length - 2.0).abs() < EDGE_EPSILON
+        }));
+
+        let mut partial_edge = partial_edge;
+        add_doors_for_uncovered_sections(&mut partial_edge);
+        let generated = generate_building(&partial_edge).unwrap();
+        assert!(
+            generated
+                .metadata
+                .groups
+                .iter()
+                .any(|group| group.name == "Interior Walls")
+        );
     }
 
     #[test]

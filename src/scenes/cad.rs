@@ -304,6 +304,13 @@ enum SidebarItem {
 }
 
 #[derive(Clone, Debug)]
+struct BuildingSectionClipboard {
+    section: FootprintSection,
+    doors: Vec<FacadeOpening>,
+    windows: Vec<FacadeOpening>,
+}
+
+#[derive(Clone, Debug)]
 pub struct CadSceneState {
     category: ObjectCategory,
     selected: ObjectId,
@@ -357,6 +364,7 @@ pub struct CadSceneState {
     building_parameters: Option<BuildingParameters>,
     building_generator_step: BuildingGeneratorStep,
     building_selected_section: Option<usize>,
+    building_section_clipboard: Option<BuildingSectionClipboard>,
     building_pending_shape: Option<FootprintShape>,
     building_blueprint_drag: Option<BlueprintDrag>,
     building_blueprint_view: Option<BlueprintView>,
@@ -440,6 +448,7 @@ impl Default for CadSceneState {
             building_parameters: None,
             building_generator_step: BuildingGeneratorStep::Footprint,
             building_selected_section: None,
+            building_section_clipboard: None,
             building_pending_shape: None,
             building_blueprint_drag: None,
             building_blueprint_view: None,

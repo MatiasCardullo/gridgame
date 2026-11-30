@@ -14,6 +14,7 @@ fn hex_distance(a: Axial, b: Axial) -> i32 {
     dq.abs().max(dr.abs()).max(ds.abs())
 }
 
+/// Adds a deduplicated request to deliver a container to an empty target hex.
 pub fn request_container_delivery(
     interior: &mut BaseInteriorState,
     requester_hex: Axial,
@@ -144,7 +145,7 @@ fn is_blocked_for_forklift(
     })
 }
 
-// Finds shortest route on hex grid while respecting dynamic blockers.
+/// Finds shortest route on hex grid while respecting dynamic blockers.
 fn find_forklift_route(
     interior: &BaseInteriorState,
     start: Axial,
@@ -211,6 +212,7 @@ fn current_goal(forklift: &crate::core::base_interior::InteriorForkliftState) ->
     }
 }
 
+/// Assigns available forklifts and advances their container delivery tasks.
 pub fn tick_interior_forklifts(interior: &mut BaseInteriorState, dt: f32) {
     for request in interior.logistics_requests.iter_mut() {
         if let Some(id) = request.assigned_forklift {

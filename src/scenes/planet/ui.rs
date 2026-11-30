@@ -1,5 +1,6 @@
 use super::*;
 
+/// Formats the resource deposits shown in the building information panel.
 pub(super) fn cell_deposit_summary(cell: &PlanetCellState) -> String {
     if cell.deposits.is_empty() {
         return "No deposits".to_string();
@@ -18,6 +19,7 @@ pub(super) fn cell_deposit_summary(cell: &PlanetCellState) -> String {
         .join(" | ")
 }
 
+/// Formats deposit details for a cell hover tooltip.
 pub(super) fn hover_deposit_summary(cell: &PlanetCellState) -> String {
     if cell.deposits.is_empty() {
         return "No deposits".to_string();
@@ -37,6 +39,7 @@ pub(super) fn hover_deposit_summary(cell: &PlanetCellState) -> String {
         .join(" | ")
 }
 
+/// Counts units at a depot up to the number displayed in the info panel.
 pub(super) fn visible_owned_unit_count(units: &[PlanetUnit], depot: u32) -> usize {
     units
         .iter()
@@ -45,10 +48,12 @@ pub(super) fn visible_owned_unit_count(units: &[PlanetUnit], depot: u32) -> usiz
         .min(6)
 }
 
+/// Reports whether the info panel needs an overflow line for depot units.
 pub(super) fn extra_owned_unit_line_count(units: &[PlanetUnit], depot: u32) -> usize {
     usize::from(units.iter().filter(|unit| unit.depot == depot).count() > 6)
 }
 
+/// Formats a unit's current action and target for the info panel.
 pub(super) fn builder_unit_action_text(unit: &PlanetUnit) -> String {
     let action = unit
         .current_action
@@ -62,6 +67,7 @@ pub(super) fn builder_unit_action_text(unit: &PlanetUnit) -> String {
     format!("{action} -> {target}")
 }
 
+/// Formats the required parts for a unit definition.
 pub(super) fn unit_parts_summary(definition: &PlanetUnitDefinition) -> String {
     definition
         .required_parts
@@ -77,6 +83,7 @@ pub(super) fn unit_parts_summary(definition: &PlanetUnitDefinition) -> String {
         .join(", ")
 }
 
+/// Formats the supported attachment list for a unit definition.
 pub(super) fn unit_attachments_summary(definition: &PlanetUnitDefinition) -> String {
     if definition.supported_attachments.is_empty() {
         "Attachments: fixed".to_string()
@@ -93,6 +100,7 @@ pub(super) fn unit_attachments_summary(definition: &PlanetUnitDefinition) -> Str
     }
 }
 
+/// Builds the compact debug state shown for a builder unit.
 pub(super) fn builder_unit_debug_state(unit: &PlanetUnit) -> BuilderUnitDebugState {
     BuilderUnitDebugState {
         depot: unit.depot,
@@ -104,6 +112,7 @@ pub(super) fn builder_unit_debug_state(unit: &PlanetUnit) -> BuilderUnitDebugSta
     }
 }
 
+/// Computes the information-window height for a building and its visible sections.
 pub(super) fn info_window_height_for_building(
     state: &PlanetState,
     cell_index: u32,
@@ -191,6 +200,7 @@ pub(super) fn info_window_height_for_building(
     WINDOW_TITLE_HEIGHT + 18.0 + content_height + 28.0 + 12.0
 }
 
+/// Resizes and updates the active information window to match its current target.
 pub(super) fn sync_info_window_layout(state: &mut PlanetState) {
     if !state.info_window.open {
         return;
@@ -213,6 +223,7 @@ pub(super) fn sync_info_window_layout(state: &mut PlanetState) {
     state.info_window.rect.h = info_window_height_for_building(state, cell_index, building);
 }
 
+/// Returns the display label for a planet surface class.
 pub(super) fn surface_label(surface: PlanetSurfaceClass) -> &'static str {
     match surface {
         PlanetSurfaceClass::Land => "Land",
@@ -221,6 +232,7 @@ pub(super) fn surface_label(surface: PlanetSurfaceClass) -> &'static str {
     }
 }
 
+/// Returns the display label for a planet resource kind.
 pub(super) fn resource_label(kind: PlanetResourceKind) -> &'static str {
     match kind {
         PlanetResourceKind::Iron => "Iron",

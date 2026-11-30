@@ -1,6 +1,7 @@
 use super::*;
 
 impl PlanetLoader {
+    /// Starts asynchronous planet geometry, texture, and relief generation.
     pub fn start() -> Self {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -181,6 +182,7 @@ impl PlanetLoader {
         }
     }
 
+    /// Drains loader events and returns completed planet build data when ready.
     pub fn poll(&mut self) -> Option<PlanetBuildData> {
         let Some(rx) = self.rx.as_ref() else {
             return self.pending_data.take();
@@ -215,26 +217,32 @@ impl PlanetLoader {
         self.pending_data.take()
     }
 
+    /// Takes texture data as soon as it is ready, independently of relief data.
     pub fn take_texture_data(&mut self) -> Option<PlanetTextureData> {
         self.pending_texture_data.take()
     }
 
+    /// Reports whether all planet-loading steps have completed.
     pub fn is_ready(&self) -> bool {
         matches!(self.status, PlanetLoadStatus::Done)
     }
 
+    /// Reports whether planet loading is still in progress.
     pub fn is_loading(&self) -> bool {
         matches!(self.status, PlanetLoadStatus::Loading)
     }
 
+    /// Returns the normalized progress of the loading operation.
     pub fn progress(&self) -> f32 {
         self.progress
     }
 
+    /// Returns the recent loader log lines.
     pub fn log_entries(&self) -> &[String] {
         self.log_entries.as_slice()
     }
 
+    /// Returns the loader error message, if one was recorded.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }

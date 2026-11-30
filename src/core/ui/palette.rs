@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::{AppColors, ColorRgba};
 
-// Friendly label for a color target in UI.
+/// Friendly label for a color target in UI.
 pub fn color_target_name(target: ColorTarget) -> &'static str {
     match target {
         ColorTarget::Background => "Fondo",
@@ -39,7 +39,7 @@ pub fn color_target_name(target: ColorTarget) -> &'static str {
     }
 }
 
-// Get a mutable color entry by target.
+/// Get a mutable color entry by target.
 pub fn color_target_mut(target: ColorTarget, colors: &mut AppColors) -> &mut ColorRgba {
     match target {
         ColorTarget::Background => &mut colors.background,
@@ -76,7 +76,7 @@ pub fn color_target_mut(target: ColorTarget, colors: &mut AppColors) -> &mut Col
     }
 }
 
-// Adjust a single RGBA channel by a delta in UI.
+/// Adjust a single RGBA channel by a delta in UI.
 pub fn adjust_color_channel(color: &mut ColorRgba, channel: usize, delta: i32) {
     let apply = |value: u8, delta: i32| -> u8 {
         let next = value as i32 + delta;
@@ -125,7 +125,7 @@ pub enum ColorTarget {
     TileWater,
 }
 
-// Ordered list of selectable color targets.
+/// Ordered list of selectable color targets.
 pub fn color_target_list() -> [ColorTarget; 31] {
     [
         ColorTarget::Background,

@@ -252,7 +252,7 @@ pub struct ColorRgba {
 }
 
 impl ColorRgba {
-    // Convert RGBA bytes to macroquad Color.
+    /// Converts the stored RGBA bytes into a Macroquad color.
     pub fn to_color(self) -> Color {
         Color::from_rgba(self.r, self.g, self.b, self.a)
     }
@@ -526,7 +526,7 @@ impl Default for AppColors {
 }
 
 impl AppColors {
-    // Convert stored colors into runtime macroquad Colors.
+    /// Converts the persisted palette into Macroquad runtime colors.
     pub fn runtime(&self) -> RuntimeColors {
         RuntimeColors {
             background: self.background.to_color(),
@@ -581,7 +581,7 @@ pub struct ConfigData {
     pub colors: AppColors,
 }
 
-// Convert axial hex coords to pixel space.
+/// Converts axial hex coordinates to pixel coordinates using the pointy-top layout.
 pub fn hex_to_pixel(hex: Axial, size: f32, origin: Vec2) -> Vec2 {
     let q = hex.q as f32;
     let r = hex.r as f32;
@@ -590,7 +590,7 @@ pub fn hex_to_pixel(hex: Axial, size: f32, origin: Vec2) -> Vec2 {
     origin + vec2(x, y)
 }
 
-// Convert pixel position to axial hex coords.
+/// Converts a pixel coordinate to the nearest axial hex coordinate.
 pub fn pixel_to_hex(pos: Vec2, size: f32, origin: Vec2) -> Axial {
     let p = pos - origin;
     let q = (SQRT_3 / 3.0 * p.x - 1.0 / 3.0 * p.y) / size;
@@ -598,7 +598,7 @@ pub fn pixel_to_hex(pos: Vec2, size: f32, origin: Vec2) -> Axial {
     axial_round(q, r)
 }
 
-// Round fractional axial coords to the nearest hex.
+/// Rounds fractional axial coordinates to the nearest valid hex.
 pub fn axial_round(q: f32, r: f32) -> Axial {
     let mut x = q.round();
     let mut z = r.round();
@@ -623,7 +623,7 @@ pub fn axial_round(q: f32, r: f32) -> Axial {
     }
 }
 
-// Get the 6 corner points of a hex.
+/// Returns the six corner points of a pointy-top hexagon.
 pub fn hex_corners(center: Vec2, size: f32) -> [Vec2; 6] {
     let mut points = [Vec2::ZERO; 6];
     for i in 0..6 {
@@ -633,7 +633,7 @@ pub fn hex_corners(center: Vec2, size: f32) -> [Vec2; 6] {
     points
 }
 
-// Draw a hex outline.
+/// Draws the outline of a pointy-top hexagon.
 pub fn draw_hex_outline(center: Vec2, size: f32, color: Color, thickness: f32) {
     let points = hex_corners(center, size);
     for i in 0..6 {
@@ -643,7 +643,7 @@ pub fn draw_hex_outline(center: Vec2, size: f32, color: Color, thickness: f32) {
     }
 }
 
-// Draw a filled hex.
+/// Draws a filled pointy-top hexagon.
 pub fn draw_hex_filled(center: Vec2, size: f32, color: Color) {
     let points = hex_corners(center, size);
     for i in 0..6 {
@@ -653,7 +653,7 @@ pub fn draw_hex_filled(center: Vec2, size: f32, color: Color) {
     }
 }
 
-// Hex distance in axial coordinates.
+/// Returns the grid distance between two axial hex coordinates.
 pub fn hex_distance(a: Axial, b: Axial) -> i32 {
     let dq = (a.q - b.q).abs();
     let dr = (a.r - b.r).abs();
@@ -661,7 +661,7 @@ pub fn hex_distance(a: Axial, b: Axial) -> i32 {
     (dq + dr + ds) / 2
 }
 
-// Save blocks/tiles to a map JSON file.
+/// Serializes the map, tiles, and units to a JSON file.
 pub fn save_map(
     path: &str,
     blocks: &HashMap<Axial, PlacedBlock>,
@@ -702,14 +702,14 @@ pub fn save_map(
     }
 }
 
-// Save config JSON.
+/// Serializes application configuration and colors to a JSON file.
 pub fn save_config(path: &str, data: &ConfigData) {
     if let Ok(json) = serde_json::to_string_pretty(data) {
         let _ = fs::write(path, json);
     }
 }
 
-// Load config JSON or return defaults.
+/// Loads application configuration, falling back to defaults for missing or invalid data.
 pub fn load_config(path: &str) -> ConfigData {
     if let Ok(json) = fs::read_to_string(path) {
         if let Ok(data) = serde_json::from_str::<ConfigData>(&json) {
@@ -719,7 +719,7 @@ pub fn load_config(path: &str) -> ConfigData {
     ConfigData::default()
 }
 
-// Pick a tile type using weighted probabilities and center bias.
+/// Randomly selects a tile kind using configured weights and center bias.
 pub fn tile_kind_weighted(dist: i32, radius: i32, config: &AppConfig) -> TileType {
     let center_bias = 1.0 - (dist as f32 / radius as f32).clamp(0.0, 1.0);
     let mut w_i = config.weight_iron.max(0.0);
@@ -755,7 +755,7 @@ pub fn tile_kind_weighted(dist: i32, radius: i32, config: &AppConfig) -> TileTyp
     }
 }
 
-// Base amount of resources for a tile kind with a center bonus.
+/// Generates a resource amount for a tile kind, with a bonus near the center.
 pub fn tile_amount(kind: TileType, dist: i32, radius: i32) -> i32 {
     let center_bias = 1.0 - (dist as f32 / radius as f32).clamp(0.0, 1.0);
     let (min_base, max_base) = match kind {
@@ -772,7 +772,7 @@ pub fn tile_amount(kind: TileType, dist: i32, radius: i32) -> i32 {
     min_base + rand::gen_range(0, span as i32 + 1) + bonus
 }
 
-// Generate clustered tiles with a center-weighted distribution.
+/// Generates resource clusters within the configured hex radius.
 pub fn generate_tiles(radius: i32, config: &AppConfig) -> HashMap<Axial, TileData> {
     let mut tiles = HashMap::new();
     let max_clusters = config.tile_clusters.max(1);
@@ -824,7 +824,7 @@ pub fn generate_tiles(radius: i32, config: &AppConfig) -> HashMap<Axial, TileDat
     tiles
 }
 
-// Get axial neighbor hexes in 6 directions.
+/// Returns the six axial neighbors in the project's canonical direction order.
 pub fn axial_neighbors(hex: Axial) -> [Axial; 6] {
     let dirs = [
         Axial { q: 1, r: 0 },

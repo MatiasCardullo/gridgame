@@ -11,7 +11,7 @@ use crate::core::{
 };
 use std::collections::HashMap;
 
-// Render and handle input for the config scene.
+/// Render and handle input for the config scene.
 pub fn run(
     ctx: &FrameContext,
     config: &mut AppConfig,

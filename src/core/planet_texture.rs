@@ -4,7 +4,7 @@ use std::fs;
 
 const HEIGHTMAP_IMAGE_PREFIX: &str = "planet_data/planet_heightmap";
 
-// Hashes a 3D integer coordinate to a deterministic [0,1] value.
+/// Hashes a 3D integer coordinate to a deterministic value in `0..=1`.
 fn hash3(x: i32, y: i32, z: i32, seed: u32) -> f32 {
     let mut n = (x as i64) * 374761393
         + (y as i64) * 668265263
@@ -15,7 +15,7 @@ fn hash3(x: i32, y: i32, z: i32, seed: u32) -> f32 {
     (n as u32) as f32 / u32::MAX as f32
 }
 
-// Produces smooth value noise for a 3D position.
+/// Produces smooth value noise for a 3D position.
 fn value_noise3(x: f32, y: f32, z: f32, seed: u32) -> f32 {
     let x0 = x.floor() as i32;
     let y0 = y.floor() as i32;
@@ -46,7 +46,7 @@ fn value_noise3(x: f32, y: f32, z: f32, seed: u32) -> f32 {
     nxy0 + (nxy1 - nxy0) * w
 }
 
-// Combines multiple octaves of value noise into fBm.
+/// Combines multiple octaves of value noise into fBm.
 fn fbm3(x: f32, y: f32, z: f32, seed: u32) -> f32 {
     let mut sum = 0.0;
     let mut amp = 0.5;
@@ -72,7 +72,7 @@ pub struct PlanetNoiseConfig {
 }
 
 impl Default for PlanetNoiseConfig {
-    // Provides a baseline noise configuration for the planet.
+    /// Provides a baseline noise configuration for the planet.
     fn default() -> Self {
         Self {
             noise_scale: 2.0,
@@ -87,7 +87,7 @@ impl Default for PlanetNoiseConfig {
     }
 }
 
-// Calculates a height value for a given surface normal.
+/// Calculates the generated terrain height at a unit-sphere surface normal.
 pub fn height_value(normal: Vec3, config: &PlanetNoiseConfig) -> f32 {
     let noise = fbm3(
         normal.x * config.noise_scale,
@@ -98,7 +98,7 @@ pub fn height_value(normal: Vec3, config: &PlanetNoiseConfig) -> f32 {
     (noise * config.height_amp + config.height_bias + normal.y * config.lat_bias).clamp(0.0, 1.0)
 }
 
-// Maps height and latitude to a terrain color.
+/// Maps terrain height and latitude to the configured surface color.
 pub fn color_from_height(height: f32, normal: Vec3, config: &PlanetNoiseConfig) -> Color {
     let ice = ((normal.y.abs() - config.ice_start) * config.ice_strength).clamp(0.0, 1.0);
     let (mut r, mut g, mut b) = if height < config.sea_level {
@@ -119,7 +119,7 @@ pub fn color_from_height(height: f32, normal: Vec3, config: &PlanetNoiseConfig) 
     Color::new(r, g, b, 1.0)
 }
 
-// Builds an RGBA heightmap texture using equirectangular sampling.
+/// Builds an RGBA heightmap texture using equirectangular sampling.
 fn build_heightmap_pixels(config: &PlanetNoiseConfig, size: u16) -> Vec<u8> {
     let size = size as usize;
     let mut pixels = vec![0u8; size * size * 4];
@@ -145,7 +145,10 @@ fn build_heightmap_pixels(config: &PlanetNoiseConfig, size: u16) -> Vec<u8> {
     pixels
 }
 
-// Checks if texture-relevant noise parameters changed.
+/// Checks whether texture-affecting parameters match within a small tolerance.
+///
+/// Subdivision count is intentionally excluded because it does not affect the
+/// heightmap texture.
 pub fn texture_params_match(a: &PlanetNoiseConfig, b: &PlanetNoiseConfig) -> bool {
     let eps = 1e-4;
     (a.noise_scale - b.noise_scale).abs() < eps
@@ -157,7 +160,7 @@ pub fn texture_params_match(a: &PlanetNoiseConfig, b: &PlanetNoiseConfig) -> boo
         && (a.ice_strength - b.ice_strength).abs() < eps
 }
 
-// Builds or loads a cached heightmap PNG for current noise parameters.
+/// Loads the cached heightmap for these parameters or generates and saves it.
 pub fn load_or_build_heightmap(config: &PlanetNoiseConfig, size: u16) -> Vec<u8> {
     if let Some(pixels) = load_heightmap_png(config, size) {
         return pixels;

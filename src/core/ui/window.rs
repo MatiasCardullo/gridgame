@@ -26,6 +26,7 @@ pub struct WindowFrame {
 }
 
 impl WindowFrame {
+    /// Creates a closed, non-modal window at the supplied rectangle.
     pub fn new(title: impl Into<String>, rect: Rect) -> Self {
         Self {
             title: title.into(),
@@ -38,6 +39,7 @@ impl WindowFrame {
         }
     }
 
+    /// Closes the window and cancels any in-progress drag.
     pub fn close(&mut self) {
         self.open = false;
         self.dragging = false;
@@ -53,6 +55,7 @@ pub struct WindowRouting {
 }
 
 impl WindowRouting {
+    /// Reports whether this window received pointer routing for the current frame.
     pub fn window_is_interactive(self, index: usize) -> bool {
         self.active_index == Some(index)
     }
@@ -64,6 +67,7 @@ pub struct WindowStack {
 }
 
 impl WindowStack {
+    /// Routes pointer input to the topmost or modal window and updates its drag state.
     pub fn route(
         &mut self,
         frames: &mut [&mut WindowFrame],
@@ -133,6 +137,7 @@ impl WindowStack {
 pub trait WindowContent {
     type Action;
 
+    /// Draws the window's content and returns its action.
     fn draw(&mut self, frame: &WindowFrame, ctx: &FrameContext) -> Self::Action;
 }
 
@@ -165,6 +170,7 @@ pub struct ConfirmDialogConfig<'a> {
 }
 
 impl<'a> ConfirmDialogConfig<'a> {
+    /// Creates a confirmation dialog with standard button labels and dimensions.
     pub fn new(message: &'a str, confirm_label: &'a str) -> Self {
         Self {
             message,
@@ -229,6 +235,7 @@ impl WindowContent for ConfirmDialog<'_> {
     }
 }
 
+/// Draws an open window's shell, including its title and close button.
 pub fn draw_window_shell(
     frame: &WindowFrame,
     style: WindowStyle,
@@ -285,6 +292,7 @@ pub fn draw_window_shell(
     );
 }
 
+/// Draws a full-screen dimmer and a centered-dialog panel background.
 pub fn draw_modal_shell(rect: Rect, colors: &RuntimeColors) {
     draw_rectangle(
         0.0,
@@ -296,6 +304,7 @@ pub fn draw_modal_shell(rect: Rect, colors: &RuntimeColors) {
     draw_panel_frame(rect, 1.5, colors.panel_bg, colors.panel_border);
 }
 
+/// Returns a rectangle of the requested size centered in the current screen.
 pub fn centered_modal_rect(size: Vec2) -> Rect {
     Rect::new(
         (screen_width() - size.x) * 0.5,
@@ -305,6 +314,7 @@ pub fn centered_modal_rect(size: Vec2) -> Rect {
     )
 }
 
+/// Draws an open window and its content, returning the content action.
 pub fn draw_window<C: WindowContent>(
     frame: &WindowFrame,
     content: &mut C,
@@ -320,6 +330,7 @@ pub fn draw_window<C: WindowContent>(
     Some(content.draw(frame, ctx))
 }
 
+/// Builds the standard window palette from runtime UI colors.
 pub fn window_style(colors: &RuntimeColors) -> WindowStyle {
     WindowStyle {
         bg: colors.panel_bg,
@@ -329,6 +340,7 @@ pub fn window_style(colors: &RuntimeColors) -> WindowStyle {
     }
 }
 
+/// Returns the title-bar rectangle for a window.
 pub fn window_title_rect(frame: &WindowFrame) -> Rect {
     Rect::new(
         frame.rect.x,
@@ -338,6 +350,7 @@ pub fn window_title_rect(frame: &WindowFrame) -> Rect {
     )
 }
 
+/// Returns the close-button rectangle for a window.
 pub fn window_close_rect(frame: &WindowFrame) -> Rect {
     Rect::new(
         frame.rect.x + frame.rect.w - 24.0,

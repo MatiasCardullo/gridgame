@@ -20,12 +20,14 @@ pub struct PanelLayout {
     pub rect: Rect,
 }
 
+/// Checks whether an axial coordinate lies inside the selected map outline.
 pub fn in_bounds(hex: Axial, outline: MapOutline) -> bool {
     match outline {
         MapOutline::Hexagon => hex_distance(hex, Axial { q: 0, r: 0 }) <= HEX_RADIUS,
     }
 }
 
+/// Draws the shared HUD hints and current coordinate/rotation labels.
 pub fn draw_common_hud(
     ctx: &FrameContext,
     colors: &RuntimeColors,
@@ -47,6 +49,7 @@ pub fn draw_common_hud(
     draw_text(&rot_text, 16.0, 74.0, ctx.font_sm, colors.text_secondary);
 }
 
+/// Computes the position, size, and hit rectangle for a build panel.
 pub fn build_panel_layout(button_count: usize, panel_collapsed: bool) -> PanelLayout {
     let button_size = 52.0;
     let gap = 8.0;
@@ -73,10 +76,12 @@ pub fn build_panel_layout(button_count: usize, panel_collapsed: bool) -> PanelLa
     }
 }
 
+/// Reports whether the pointer is over the panel or captured by a window.
 pub fn is_ui_capturing(panel_rect: Rect, routing: WindowRouting, mouse: Vec2) -> bool {
     panel_rect.contains(mouse) || routing.captured
 }
 
+/// Draws a window shell and returns whether its body handled the frame.
 pub fn draw_window_frame(
     window: &mut WindowFrame,
     ctx: &FrameContext,
@@ -92,6 +97,7 @@ pub fn draw_window_frame(
     false
 }
 
+/// Draws an open confirmation window and returns the selected action.
 pub fn run_confirm_window(
     confirm_window: &mut WindowFrame,
     ctx: &FrameContext,
@@ -115,6 +121,7 @@ pub fn run_confirm_window(
     .unwrap_or(ConfirmAction::None)
 }
 
+/// Builds the confirmation label for a target using the supplied label lookup.
 pub fn confirm_label_for_target<F>(target: Option<Axial>, label_fn: F) -> String
 where
     F: FnOnce(Axial) -> Option<String>,
@@ -130,6 +137,7 @@ where
     }
 }
 
+/// Places a popup near the pointer while keeping it within the screen margins.
 pub fn popup_rect_near_mouse(mouse: Vec2, win_w: f32, win_h: f32) -> Rect {
     let mut x = mouse.x + 12.0;
     let mut y = mouse.y + 12.0;
@@ -142,6 +150,7 @@ pub fn popup_rect_near_mouse(mouse: Vec2, win_w: f32, win_h: f32) -> Rect {
     Rect::new(x.max(8.0), y.max(8.0), win_w, win_h)
 }
 
+/// Routes pointer input across the supplied windows using the shared window stack.
 pub fn route_windows(
     stack: &mut WindowStack,
     frames: &mut [&mut WindowFrame],

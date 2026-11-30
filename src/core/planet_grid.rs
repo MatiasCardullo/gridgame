@@ -14,7 +14,7 @@ pub struct HexGrid {
     pub base_face_neighbors: Vec<Vec<usize>>,
 }
 
-// Builds the icosahedron edge list used for arcs and face construction.
+/// Builds the icosahedron edge list used for arcs and face construction.
 pub fn icosahedron_edges() -> Vec<(usize, usize)> {
     let mut edges: Vec<(usize, usize)> = Vec::new();
     for i in 2..6 {
@@ -34,7 +34,7 @@ pub fn icosahedron_edges() -> Vec<(usize, usize)> {
     edges
 }
 
-// Returns the 12 vertices of a unit icosahedron.
+/// Returns the 12 vertices of a unit icosahedron.
 pub fn icosahedron_vertices() -> [Vec3; 12] {
     let phi = (1.0 + 5.0_f32.sqrt()) * 0.5;
     [
@@ -53,7 +53,7 @@ pub fn icosahedron_vertices() -> [Vec3; 12] {
     ]
 }
 
-// Aligns icosahedron vertices so a tip points up the Y axis.
+/// Aligns icosahedron vertices so a tip points up the Y axis.
 pub fn align_vertices_to_poles(vertices: &[Vec3; 12]) -> Vec<Vec3> {
     let mut out = vertices.to_vec();
     let mut max_y = -f32::MAX;
@@ -82,7 +82,7 @@ pub fn align_vertices_to_poles(vertices: &[Vec3; 12]) -> Vec<Vec3> {
     out
 }
 
-// Rotates a vector around an axis using Rodrigues' rotation formula.
+/// Rotates a vector around an axis using Rodrigues' rotation formula.
 pub fn rotate_vec3(v: Vec3, axis: Vec3, angle: f32) -> Vec3 {
     let axis = axis.normalize();
     let cos_theta = angle.cos();
@@ -90,7 +90,7 @@ pub fn rotate_vec3(v: Vec3, axis: Vec3, angle: f32) -> Vec3 {
     v * cos_theta + axis.cross(v) * sin_theta + axis * (axis.dot(v) * (1.0 - cos_theta))
 }
 
-// Builds triangle faces from the icosahedron edges via planar checks.
+/// Builds triangle faces from the icosahedron edges via planar checks.
 pub fn build_faces(vertices: &[Vec3], edges: &[(usize, usize)]) -> Vec<[usize; 3]> {
     let mut connected = [[false; 12]; 12];
     for (a, b) in edges {
@@ -138,7 +138,7 @@ pub fn build_faces(vertices: &[Vec3], edges: &[(usize, usize)]) -> Vec<[usize; 3
     faces
 }
 
-// Subdivides the base icosahedron faces into 4 using shared midpoints.
+/// Subdivides the base icosahedron faces into four using shared midpoints.
 pub fn subdivide_base_faces(
     vertices: &[Vec3],
     faces: &[[usize; 3]],
@@ -175,7 +175,7 @@ pub fn subdivide_base_faces(
     (out_vertices, new_faces)
 }
 
-// Builds a geodesic sphere by subdividing and relaxing vertices on the unit sphere.
+/// Builds a geodesic sphere by subdividing and relaxing vertices on the unit sphere.
 pub fn build_geodesic_sphere(
     base_vertices: &[Vec3],
     base_faces: &[[usize; 3]],
@@ -199,7 +199,7 @@ pub fn build_geodesic_sphere(
     (vertices, faces)
 }
 
-// Relaxes vertex positions along the sphere to reduce edge length variance.
+/// Relaxes vertex positions along the sphere to reduce edge length variance.
 pub fn relax_sphere(vertices: &mut [Vec3], faces: &[[usize; 3]], iterations: usize, strength: f32) {
     let neighbors = build_vertex_neighbors(faces, vertices.len());
     let strength = strength.clamp(0.0, 1.0);
@@ -224,7 +224,7 @@ pub fn relax_sphere(vertices: &mut [Vec3], faces: &[[usize; 3]], iterations: usi
     }
 }
 
-// Builds adjacency lists for each vertex from face indices.
+/// Builds adjacency lists for each vertex from face indices.
 pub fn build_vertex_neighbors(faces: &[[usize; 3]], vertex_count: usize) -> Vec<Vec<usize>> {
     let mut neighbors: Vec<HashSet<usize>> = (0..vertex_count).map(|_| HashSet::new()).collect();
 
@@ -246,6 +246,7 @@ pub fn build_vertex_neighbors(faces: &[[usize; 3]], vertex_count: usize) -> Vec<
         .collect()
 }
 
+/// Builds adjacency lists for triangular faces that share an edge.
 pub fn build_face_neighbors(faces: &[[usize; 3]]) -> Vec<Vec<usize>> {
     let mut edge_map: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
     for (face_index, face) in faces.iter().enumerate() {
@@ -277,6 +278,9 @@ pub fn build_face_neighbors(faces: &[[usize; 3]]) -> Vec<Vec<usize>> {
         .collect()
 }
 
+/// Loads a cached geodesic grid when its magic header and frequency match.
+///
+/// Returns `None` when the cache is missing, incompatible, or malformed.
 pub fn load_hex_grid_cache(path: &str, freq: i32) -> Option<(Vec<Vec3>, Vec<[u32; 3]>)> {
     let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file);
@@ -318,6 +322,7 @@ pub fn load_hex_grid_cache(path: &str, freq: i32) -> Option<(Vec<Vec3>, Vec<[u32
     Some((vertices, faces))
 }
 
+/// Writes vertices and faces to the binary hex-grid cache format.
 pub fn save_hex_grid_cache(path: &str, freq: i32, vertices: &[Vec3], faces: &[[u32; 3]]) {
     let Ok(file) = File::create(path) else {
         return;
@@ -340,6 +345,7 @@ pub fn save_hex_grid_cache(path: &str, freq: i32, vertices: &[Vec3], faces: &[[u
     let _ = writer.flush();
 }
 
+/// Builds a frequency-subdivided geodesic mesh from an icosahedron.
 pub fn build_frequency_geodesic(
     freq: i32,
     base_vertices: &[Vec3],
@@ -446,6 +452,7 @@ pub fn build_frequency_geodesic(
     (vertices, faces)
 }
 
+/// Derives face centers and adjacency data for an existing geodesic mesh.
 pub fn build_hex_grid_from_data(
     freq: i32,
     vertices: Vec<Vec3>,

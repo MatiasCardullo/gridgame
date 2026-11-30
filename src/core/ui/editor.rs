@@ -17,6 +17,7 @@ pub struct UiValueStepperStyle {
     pub button_colors: UiButtonColors,
 }
 
+/// Draws a labeled value row and reports whether decrement or increment was clicked.
 pub fn draw_value_stepper_row(
     label: &str,
     value: &str,
@@ -55,6 +56,7 @@ pub fn draw_value_stepper_row(
     (decremented, incremented)
 }
 
+/// Draws an editor list row and reports click and hover state.
 pub fn draw_editor_list_row(
     rect: Rect,
     label: &str,
@@ -97,6 +99,7 @@ pub fn draw_editor_list_row(
     (clicked, hovered)
 }
 
+/// Draws an editor action button with an optional active state.
 pub fn draw_editor_action_button(
     rect: Rect,
     label: &str,

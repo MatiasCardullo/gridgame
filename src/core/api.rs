@@ -212,6 +212,7 @@ pub struct ApiReply {
 }
 
 impl ApiReply {
+    /// Creates a JSON response with the supplied HTTP status and body.
     pub fn json(status: u16, body: Value) -> Self {
         Self {
             status,
@@ -220,6 +221,7 @@ impl ApiReply {
         }
     }
 
+    /// Creates a PNG response with status 200 and the supplied image bytes.
     pub fn png(body: Vec<u8>) -> Self {
         Self {
             status: 200,
@@ -228,6 +230,7 @@ impl ApiReply {
         }
     }
 
+    /// Creates a JSON error response using the API's standard error envelope.
     pub fn error(status: u16, code: &str, message: impl Into<String>) -> Self {
         Self::json(
             status,
@@ -330,6 +333,10 @@ struct MechanicArmConfigBody {
     filters: Vec<ApiInteriorPartKind>,
 }
 
+/// Starts the local HTTP API and sends parsed commands to the main game loop.
+///
+/// Returns an error if the address cannot be bound or the server thread cannot
+/// be started.
 pub fn start(sender: Sender<ApiMessage>) -> Result<(), String> {
     let server = Server::http(API_ADDRESS)
         .map_err(|error| format!("could not bind API at {API_ADDRESS}: {error}"))?;
@@ -342,6 +349,7 @@ pub fn start(sender: Sender<ApiMessage>) -> Result<(), String> {
     Ok(())
 }
 
+/// Serves requests until the local HTTP listener stops accepting connections.
 fn serve_requests(server: Server, sender: Sender<ApiMessage>) {
     loop {
         match server.recv() {
@@ -354,6 +362,7 @@ fn serve_requests(server: Server, sender: Sender<ApiMessage>) {
     }
 }
 
+/// Validates, parses, dispatches, and responds to one bounded HTTP request.
 fn handle_request(mut request: Request, sender: &Sender<ApiMessage>) {
     let reply = match validate_request_safety(&request) {
         Err(reply) => reply,
@@ -410,6 +419,7 @@ fn handle_request(mut request: Request, sender: &Sender<ApiMessage>) {
     }
 }
 
+/// Restricts requests to the local host/origin and JSON POST content type.
 fn validate_request_safety(request: &Request) -> Result<(), ApiReply> {
     let host = request_header(request, "Host");
     if !is_allowed_host(host) {
@@ -465,6 +475,7 @@ fn is_json_content_type(content_type: Option<&str>) -> bool {
         .is_some_and(|value| value.eq_ignore_ascii_case("application/json"))
 }
 
+/// Sends a command to the game loop and waits for its reply up to the API timeout.
 fn dispatch(command: ApiCommand, sender: &Sender<ApiMessage>) -> ApiReply {
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
     if sender
@@ -491,6 +502,7 @@ fn dispatch(command: ApiCommand, sender: &Sender<ApiMessage>) -> ApiReply {
     }
 }
 
+/// Maps a validated HTTP method, URL, and body to a typed API command.
 fn parse_request(method: &str, url: &str, body: &[u8]) -> Result<ApiCommand, ParseError> {
     let (path, query) = url.split_once('?').unwrap_or((url, ""));
     if path == format!("{API_PREFIX}/screenshot") && method == "GET" {
@@ -651,6 +663,7 @@ fn parse_building_kind(value: &str) -> Result<ApiBuildingKind, ParseError> {
     }
 }
 
+/// Parses interior-machine API routes and validates their path/body arguments.
 fn parse_interior_request(
     method: &str,
     path: &str,
@@ -743,6 +756,7 @@ fn parse_axial(q: &str, r: &str) -> Result<Axial, ParseError> {
     Ok(Axial { q, r })
 }
 
+/// Parses bounded cell-query pagination, applying the endpoint's default limit.
 fn parse_pagination(query: &str) -> Result<(usize, usize), ParseError> {
     let mut offset = 0;
     let mut limit = 100;
@@ -782,6 +796,7 @@ fn parse_pagination(query: &str) -> Result<(usize, usize), ParseError> {
     Ok((offset, limit))
 }
 
+/// Deserializes a JSON request body into a typed command payload.
 fn parse_json_body<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T, ParseError> {
     serde_json::from_slice(body)
         .map_err(|error| parse_error(400, "invalid_json", format!("invalid JSON body: {error}")))
@@ -795,6 +810,7 @@ fn parse_error(status: u16, code: &'static str, message: impl Into<String>) -> P
     }
 }
 
+/// Receives the next queued API message without blocking the game loop.
 pub fn receive_request(receiver: &Receiver<ApiMessage>) -> Option<ApiMessage> {
     receiver.try_recv().ok()
 }

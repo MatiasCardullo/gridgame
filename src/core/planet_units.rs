@@ -56,6 +56,7 @@ pub enum UnitAction {
 }
 
 impl UnitAction {
+    /// Returns the short UI label for this action variant.
     pub fn label(&self) -> &'static str {
         match self {
             UnitAction::GoToNode(_) => "Go",
@@ -92,6 +93,7 @@ pub struct PlanetUnitNodeConfig {
 }
 
 impl PlanetUnitNodeConfig {
+    /// Resolves a behavior node slot, using the depot for depot and wait slots.
     pub fn get(&self, slot: UnitNodeSlot, depot: u32) -> Option<u32> {
         match slot {
             UnitNodeSlot::Depot => Some(depot),
@@ -160,14 +162,17 @@ pub struct PlanetUnit {
 }
 
 impl PlanetUnit {
+    /// Returns the catalog definition used by this unit.
     pub fn definition(&self) -> &'static PlanetUnitDefinition {
         unit_definition(self.definition_id)
     }
 
+    /// Returns the unit's display label from its catalog definition.
     pub fn label(&self) -> &'static str {
         self.definition().label
     }
 
+    /// Returns the cell at the current path index, falling back to the depot.
     pub fn current_cell(&self) -> u32 {
         self.path
             .get(self.index)
@@ -176,6 +181,7 @@ impl PlanetUnit {
             .unwrap_or(self.depot)
     }
 
+    /// Returns fuel as a clamped fraction of capacity, or zero without capacity.
     pub fn fuel_ratio(&self) -> f32 {
         if self.fuel_capacity <= 0.0 {
             0.0
@@ -184,6 +190,7 @@ impl PlanetUnit {
         }
     }
 
+    /// Checks whether this unit's route, node configuration, or target uses a cell.
     pub fn references_cell(&self, cell: u32) -> bool {
         self.depot == cell
             || self.nodes.pickup == Some(cell)
@@ -202,25 +209,39 @@ pub struct PlanetUnitsSnapshot {
     pub units: Vec<PlanetUnitRecord>,
 }
 
+/// Defines the building state and logistics operations used by unit simulation.
 pub trait PlanetBuildingAccess {
     type Kind: Copy + Eq;
 
+    /// Returns the building's domain kind.
     fn kind(&self) -> Self::Kind;
+    /// Reads the resources currently stored by the building.
     fn storage(&self) -> &HashMap<PlanetResourceKind, u32>;
+    /// Mutably accesses the resources currently stored by the building.
     fn storage_mut(&mut self) -> &mut HashMap<PlanetResourceKind, u32>;
+    /// Returns the current construction progress.
     fn build_progress(&self) -> f32;
+    /// Returns the total work required to complete construction.
     fn build_time(&self) -> f32;
+    /// Updates the current construction progress.
     fn set_build_progress(&mut self, value: f32);
+    /// Reports whether construction resources have been paid.
     fn build_paid(&self) -> bool;
+    /// Updates whether construction resources have been paid.
     fn set_build_paid(&mut self, value: bool);
+    /// Reports whether a builder has claimed the construction job.
     fn build_claimed(&self) -> bool;
+    /// Updates whether a builder has claimed the construction job.
     fn set_build_claimed(&mut self, value: bool);
+    /// Enables automatic unit assignment by default.
     fn auto_units_enabled(&self) -> bool {
         true
     }
+    /// Reports whether a builder-tender kit is available; defaults to unavailable.
     fn has_builder_tender_kit(&self) -> bool {
         false
     }
+    /// Consumes a builder-tender kit; defaults to no consumption.
     fn consume_builder_tender_kit(&mut self) -> bool {
         false
     }
@@ -242,6 +263,7 @@ pub struct UnitUpdateResult {
     pub buildings_dirty: bool,
 }
 
+/// Converts a resource kind to its stable persisted numeric identifier.
 pub fn resource_kind_to_id(kind: PlanetResourceKind) -> u8 {
     match kind {
         PlanetResourceKind::Iron => 0,
@@ -270,6 +292,7 @@ pub fn resource_kind_to_id(kind: PlanetResourceKind) -> u8 {
     }
 }
 
+/// Resolves a persisted resource identifier, returning `None` for unknown IDs.
 pub fn resource_kind_from_id(id: u8) -> Option<PlanetResourceKind> {
     match id {
         0 => Some(PlanetResourceKind::Iron),
@@ -299,10 +322,12 @@ pub fn resource_kind_from_id(id: u8) -> Option<PlanetResourceKind> {
     }
 }
 
+/// Sums the amounts in a resource stack list.
 pub fn storage_total(stacks: &[PlanetResourceStack]) -> u32 {
     stacks.iter().map(|stack| stack.amount).sum()
 }
 
+/// Builds the default prioritized behavior rules for a unit preset.
 pub fn default_behavior_for_preset(preset_id: PlanetUnitPresetId) -> PlanetUnitBehavior {
     match preset_id {
         PlanetUnitPresetId::Hauler => PlanetUnitBehavior {
@@ -368,6 +393,7 @@ pub fn default_behavior_for_preset(preset_id: PlanetUnitPresetId) -> PlanetUnitB
     }
 }
 
+/// Creates a unit with preset-specific movement and cargo defaults.
 pub fn unit_for_preset(
     preset_id: PlanetUnitPresetId,
     depot: u32,
@@ -404,6 +430,7 @@ pub fn unit_for_preset(
     }
 }
 
+/// Creates a unit for a catalog definition when that definition has a runtime preset.
 pub fn unit_for_definition(
     definition_id: PlanetUnitDefinitionId,
     depot: u32,
@@ -417,6 +444,7 @@ pub fn unit_for_definition(
     })
 }
 
+/// Finds an eligible construction target and a reachable supply building.
 fn next_builder_assignment<B: PlanetBuildingAccess>(
     depot: u32,
     buildings: &HashMap<u32, B>,
@@ -482,6 +510,7 @@ fn builder_assignment_changed(unit: &PlanetUnit, target: u32, source: u32) -> bo
     unit.nodes.construction != Some(target) || unit.nodes.pickup != Some(source)
 }
 
+/// Rechecks whether a builder's current target and supply route remain usable.
 fn current_builder_assignment_valid<B: PlanetBuildingAccess>(
     unit: &PlanetUnit,
     buildings: &HashMap<u32, B>,
@@ -594,6 +623,7 @@ fn planet_is_under_construction<B: PlanetBuildingAccess>(building: &B) -> bool {
     building.build_time() > 0.0 && building.build_progress() < building.build_time()
 }
 
+/// Transfers available building storage into unit cargo without exceeding capacity.
 fn load_unit_from_building<B: PlanetBuildingAccess>(
     building: &mut B,
     cargo: &mut Vec<PlanetResourceStack>,
@@ -625,6 +655,7 @@ fn load_unit_from_building<B: PlanetBuildingAccess>(
     }
 }
 
+/// Transfers unit cargo into building storage while respecting its capacity.
 fn unload_unit_to_building<B: PlanetBuildingAccess>(
     cargo: &mut Vec<PlanetResourceStack>,
     building: &mut B,
@@ -653,6 +684,7 @@ fn unload_unit_to_building<B: PlanetBuildingAccess>(
     }
 }
 
+/// Pays a construction target's full material requirements from unit cargo.
 fn apply_cargo_to_construction<B: PlanetBuildingAccess>(
     buildings: &mut HashMap<u32, B>,
     target: u32,
@@ -725,6 +757,7 @@ fn can_fulfill_reqs_from_building<B: PlanetBuildingAccess>(
     })
 }
 
+/// Loads all required construction resources when source and cargo capacity permit.
 fn take_reqs_from_building<B: PlanetBuildingAccess>(
     building: &mut B,
     cargo: &mut Vec<PlanetResourceStack>,
@@ -767,6 +800,7 @@ fn take_reqs_from_building<B: PlanetBuildingAccess>(
     true
 }
 
+/// Selects a completed supply building that stores at least one requested resource.
 fn nearest_supply_with_items<B: PlanetBuildingAccess>(
     buildings: &HashMap<u32, B>,
     target: u32,
@@ -815,6 +849,8 @@ fn first_refuel_station<B: PlanetBuildingAccess>(
         .map(|(cell, _)| *cell)
 }
 
+/// Finds a shortest passable route between cells, including active routes and
+/// the legacy route-building representation.
 pub fn find_route_path_cells<B: PlanetBuildingAccess>(
     start: u32,
     end: u32,
@@ -866,6 +902,7 @@ pub fn find_route_path_cells<B: PlanetBuildingAccess>(
     None
 }
 
+/// Finds a shortest path using cell adjacency without requiring route buildings.
 fn find_direct_path_cells(start: u32, end: u32, neighbors: &[Vec<u32>]) -> Option<Vec<u32>> {
     if start == end {
         return Some(vec![start]);
@@ -897,6 +934,7 @@ fn find_direct_path_cells(start: u32, end: u32, neighbors: &[Vec<u32>]) -> Optio
     None
 }
 
+/// Resolves a unit route, optionally falling back to an off-road adjacency path.
 fn path_to_target<B: PlanetBuildingAccess>(
     start: u32,
     end: u32,
@@ -958,6 +996,7 @@ fn can_unload_to_target<B: PlanetBuildingAccess>(
     storage_total(&unit.cargo) > 0 && used < (ops.storage_capacity)(building.kind())
 }
 
+/// Evaluates a declarative unit rule condition against current cargo and targets.
 fn condition_matches<B: PlanetBuildingAccess>(
     unit: &PlanetUnit,
     condition: &UnitConditionExpr,
@@ -978,6 +1017,7 @@ fn condition_matches<B: PlanetBuildingAccess>(
     }
 }
 
+/// Chooses the highest-priority matching behavior rule or its fallback action.
 fn select_action<B: PlanetBuildingAccess>(
     unit: &PlanetUnit,
     buildings: &HashMap<u32, B>,
@@ -1024,6 +1064,7 @@ fn current_target_invalid<B: PlanetBuildingAccess>(
     }
 }
 
+/// Executes the active pickup, delivery, construction, or refueling action.
 fn execute_action_at_target<B: PlanetBuildingAccess>(
     unit: &mut PlanetUnit,
     buildings: &mut HashMap<u32, B>,
@@ -1094,6 +1135,9 @@ fn execute_action_at_target<B: PlanetBuildingAccess>(
     false
 }
 
+/// Advances unit behavior, movement, logistics, and construction state.
+///
+/// The returned flags indicate which unit and building snapshots need saving.
 pub fn update_units_and_construction<B: PlanetBuildingAccess>(
     units: &mut Vec<PlanetUnit>,
     buildings: &mut HashMap<u32, B>,

@@ -693,6 +693,7 @@ fn begin_gizmo_drag(
     }
 }
 
+/// Updates the active transform-gizmo drag and applies its constrained transform.
 fn update_gizmo_drag(
     camera: &Camera3D,
     mouse: Vec2,
@@ -1438,6 +1439,7 @@ fn circular_loop_snap_points(
     candidates
 }
 
+/// Finds circular edge loops in a mesh for quadrant and center snapping.
 fn circular_edge_loops(mesh: &EditableMesh) -> Vec<CircularLoop> {
     let mut edge_normals: HashMap<(usize, usize), Vec<Vec3>> = HashMap::new();
     for triangle in mesh.indices.chunks_exact(3) {
@@ -1562,6 +1564,7 @@ fn snap_candidate_is_visible(
         .is_none_or(|(hit_distance, _, _)| hit_distance + 0.035 >= target_distance)
 }
 
+/// Finds the nearest enabled object snap candidate within the screen-space radius.
 fn nearest_object_snap(
     camera: &Camera3D,
     mouse: Vec2,
@@ -1706,6 +1709,7 @@ fn nearest_object_snap(
         })
 }
 
+/// Finds a snap point constrained to the selected trim face.
 fn nearest_trim_face_snap(
     camera: &Camera3D,
     mouse: Vec2,
@@ -1845,6 +1849,7 @@ fn model_point_at_cursor(
     Some(point)
 }
 
+/// Splits selected target faces using cutter geometry or a drawn path.
 fn apply_trim(catalog: &mut ObjectCatalog, state: &mut CadSceneState) -> Result<(), String> {
     let target_faces = state.trim_target_faces.clone();
     let cutter_faces = state.trim_cutter_faces.clone();
@@ -1909,6 +1914,7 @@ fn clear_trim_state(state: &mut CadSceneState) {
     state.trim_path_face = None;
 }
 
+/// Validates the drawn trim path and advances the operation to its apply phase.
 fn finish_trim_path(state: &mut CadSceneState) -> Result<(), String> {
     if state.trim_path_points.len() < 2 || state.trim_path_face.is_none() {
         return Err("Draw a multiline path with at least two points".to_string());
@@ -1918,6 +1924,7 @@ fn finish_trim_path(state: &mut CadSceneState) -> Result<(), String> {
     Ok(())
 }
 
+/// Advances trim selection or applies the completed trim operation.
 fn advance_trim(catalog: &mut ObjectCatalog, state: &mut CadSceneState) -> Result<(), String> {
     if state.trim_phase == TrimPhase::Targets {
         if state.trim_target_faces.is_empty() {
@@ -1959,6 +1966,7 @@ fn copy_faces_with_operation(
     Ok(())
 }
 
+/// Copies selected faces across the configured mirror plane.
 fn apply_mirror(
     catalog: &mut ObjectCatalog,
     state: &mut CadSceneState,
@@ -2010,6 +2018,7 @@ fn parse_operation_distance(text: &str, label: &str) -> Result<f32, String> {
     Ok(value)
 }
 
+/// Copies selected faces along their averaged vertex normals.
 fn apply_offset(catalog: &mut ObjectCatalog, state: &mut CadSceneState) -> Result<(), String> {
     let distance = parse_operation_distance(&state.operation_value, "offset distance")?;
     copy_faces_with_operation(catalog, state, |mesh, faces| {
@@ -2067,6 +2076,7 @@ fn apply_paint_selection(
     Ok(())
 }
 
+/// Applies the configured fillet to selected mesh edges and records the edit.
 fn apply_fillet(catalog: &mut ObjectCatalog, state: &mut CadSceneState) -> Result<(), String> {
     ensure_selection_unlocked(catalog, state)?;
     let radius = parse_operation_distance(&state.operation_value, "fillet radius")?;
@@ -4063,6 +4073,7 @@ fn undo_or_redo(catalog: &mut ObjectCatalog, state: &mut CadSceneState, is_undo:
     }
 }
 
+/// Handles a CAD-related API command and returns its JSON response.
 pub fn handle_api_command(
     state: &mut CadSceneState,
     catalog: &mut ObjectCatalog,
@@ -4406,6 +4417,7 @@ fn cad_building_name(kind: ApiBuildingKind) -> &'static str {
     }
 }
 
+/// Draws the CAD scene and processes its input for the current frame.
 pub fn run(
     ctx: &FrameContext,
     state: &mut CadSceneState,

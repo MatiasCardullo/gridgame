@@ -9,6 +9,7 @@ pub enum PlanetUnitCategory {
 }
 
 impl PlanetUnitCategory {
+    /// Returns the display label for this unit category.
     pub fn label(self) -> &'static str {
         match self {
             PlanetUnitCategory::ExcavationModular => "Excavation / Modular",
@@ -32,6 +33,7 @@ pub enum PlanetUnitPartItemId {
 }
 
 impl PlanetUnitPartItemId {
+    /// Returns the display label for this part item.
     pub fn label(self) -> &'static str {
         match self {
             PlanetUnitPartItemId::ChassisFrame => "Chassis Frame",
@@ -60,6 +62,7 @@ pub enum PlanetUnitAttachmentId {
 }
 
 impl PlanetUnitAttachmentId {
+    /// Returns the display label for this attachment.
     pub fn label(self) -> &'static str {
         match self {
             PlanetUnitAttachmentId::Bucket => "Bucket",
@@ -86,6 +89,7 @@ pub enum PlanetUnitItemId {
 }
 
 impl PlanetUnitItemId {
+    /// Returns the display label for this unit kit.
     pub fn label(self) -> &'static str {
         match self {
             PlanetUnitItemId::CargoHaulerKit => "Haul Truck Kit",
@@ -338,6 +342,7 @@ const UNIT_DEFINITIONS: &[PlanetUnitDefinition] = &[
     },
 ];
 
+/// Returns the catalog definition for an ID, falling back to the first entry.
 pub fn unit_definition(id: PlanetUnitDefinitionId) -> &'static PlanetUnitDefinition {
     UNIT_DEFINITIONS
         .iter()
@@ -345,6 +350,9 @@ pub fn unit_definition(id: PlanetUnitDefinitionId) -> &'static PlanetUnitDefinit
         .unwrap_or(&UNIT_DEFINITIONS[0])
 }
 
+/// Returns the catalog definition associated with a runtime preset.
+///
+/// Presets without a matching catalog entry fall back to the first definition.
 pub fn runtime_definition_for_preset(
     preset_id: PlanetUnitPresetId,
 ) -> &'static PlanetUnitDefinition {

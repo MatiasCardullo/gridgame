@@ -18,6 +18,7 @@ pub enum InteriorPartKind {
 }
 
 impl InteriorPartKind {
+    /// Returns the UI label for this part kind.
     pub fn label(self) -> &'static str {
         match self {
             InteriorPartKind::ChassisFrame => "Chassis Frame",
@@ -71,6 +72,7 @@ pub enum MechanicArmInputMode {
 }
 
 impl MechanicArmInputMode {
+    /// Returns the display label for this input mode.
     pub fn label(self) -> &'static str {
         match self {
             MechanicArmInputMode::AnyNeighbor => "Any neighbor",
@@ -147,6 +149,7 @@ pub enum AssemblerRecipeId {
 }
 
 impl AssemblerRecipeId {
+    /// Returns the UI label for this recipe.
     pub fn label(self) -> &'static str {
         match self {
             AssemblerRecipeId::BuilderTender => "Dump Truck",
@@ -155,6 +158,7 @@ impl AssemblerRecipeId {
         }
     }
 
+    /// Returns the part kind produced by this recipe.
     pub fn output_kind(self) -> InteriorPartKind {
         match self {
             AssemblerRecipeId::BuilderTender => InteriorPartKind::BuilderTenderKit,
@@ -211,6 +215,7 @@ fn default_interior_camera_distance() -> f32 {
     100.0
 }
 
+/// Creates the default camera pose for a base interior view.
 pub fn default_interior_camera() -> InteriorCameraState {
     InteriorCameraState {
         yaw: default_interior_camera_yaw(),
@@ -248,6 +253,7 @@ impl Default for BaseInteriorState {
 }
 
 impl BaseInteriorState {
+    /// Looks up a block at an axial coordinate.
     pub fn block_at(&self, hex: Axial) -> Option<&MachineBlock> {
         self.blocks
             .iter()
@@ -255,6 +261,7 @@ impl BaseInteriorState {
             .map(|record| &record.block)
     }
 
+    /// Mutably looks up a block at an axial coordinate.
     pub fn block_at_mut(&mut self, hex: Axial) -> Option<&mut MachineBlock> {
         self.blocks
             .iter_mut()
@@ -262,6 +269,7 @@ impl BaseInteriorState {
             .map(|record| &mut record.block)
     }
 
+    /// Inserts or replaces a block and synchronizes its runtime state.
     pub fn upsert_block(&mut self, hex: Axial, block: MachineBlock) {
         if let Some(existing) = self.blocks.iter_mut().find(|record| record.hex == hex) {
             existing.block = block;
@@ -272,6 +280,7 @@ impl BaseInteriorState {
         self.sync_runtime_for_block(hex);
     }
 
+    /// Removes a block and associated machine state and references.
     pub fn remove_block(&mut self, hex: Axial) {
         self.blocks.retain(|record| record.hex != hex);
         self.containers.retain(|record| record.hex != hex);
@@ -286,6 +295,7 @@ impl BaseInteriorState {
         }
     }
 
+    /// Creates missing runtime records required by the block at `hex`.
     pub fn sync_runtime_for_block(&mut self, hex: Axial) {
         let Some(block) = self.block_at(hex).cloned() else {
             return;
@@ -332,6 +342,7 @@ impl BaseInteriorState {
         }
     }
 
+    /// Ensures each block has the runtime records required by its type.
     pub fn ensure_runtime_state(&mut self) {
         let block_hexes: Vec<Axial> = self.blocks.iter().map(|record| record.hex).collect();
         for hex in block_hexes {
@@ -339,6 +350,7 @@ impl BaseInteriorState {
         }
     }
 
+    /// Counts completed builder-tender kits in assembler output storage.
     pub fn builder_tender_kits(&self) -> u32 {
         self.assembly_nodes
             .iter()
@@ -348,6 +360,7 @@ impl BaseInteriorState {
             .sum()
     }
 
+    /// Consumes one completed builder-tender kit, if any is available.
     pub fn consume_builder_tender_kit(&mut self) -> bool {
         for node in self.assembly_nodes.iter_mut() {
             if take_part(
@@ -360,22 +373,27 @@ impl BaseInteriorState {
         false
     }
 
+    /// Looks up a mechanic arm at an axial coordinate.
     pub fn mechanic_arm(&self, hex: Axial) -> Option<&MechanicArmState> {
         self.mechanic_arms.iter().find(|arm| arm.hex == hex)
     }
 
+    /// Mutably looks up a mechanic arm at an axial coordinate.
     pub fn mechanic_arm_mut(&mut self, hex: Axial) -> Option<&mut MechanicArmState> {
         self.mechanic_arms.iter_mut().find(|arm| arm.hex == hex)
     }
 
+    /// Looks up an assembler node at an axial coordinate.
     pub fn assembly_node(&self, hex: Axial) -> Option<&AssemblyNodeState> {
         self.assembly_nodes.iter().find(|node| node.hex == hex)
     }
 
+    /// Mutably looks up an assembler node at an axial coordinate.
     pub fn assembly_node_mut(&mut self, hex: Axial) -> Option<&mut AssemblyNodeState> {
         self.assembly_nodes.iter_mut().find(|node| node.hex == hex)
     }
 
+    /// Sets an arm's input mode, clearing explicit inputs for neighbor mode.
     pub fn set_arm_input_mode(&mut self, arm_hex: Axial, mode: MechanicArmInputMode) {
         if let Some(arm) = self.mechanic_arm_mut(arm_hex) {
             arm.input_mode = mode;
@@ -385,6 +403,7 @@ impl BaseInteriorState {
         }
     }
 
+    /// Toggles a neighboring output coordinate on the arm's output list.
     pub fn toggle_arm_output_hex(&mut self, arm_hex: Axial, target_hex: Axial) {
         if let Some(arm) = self.mechanic_arm_mut(arm_hex) {
             if let Some(index) = arm.output_hexes.iter().position(|hex| *hex == target_hex) {
@@ -395,6 +414,7 @@ impl BaseInteriorState {
         }
     }
 
+    /// Toggles a neighboring input coordinate on the arm's input list.
     pub fn toggle_arm_input_hex(&mut self, arm_hex: Axial, target_hex: Axial) {
         if let Some(arm) = self.mechanic_arm_mut(arm_hex) {
             if let Some(index) = arm.input_hexes.iter().position(|hex| *hex == target_hex) {
@@ -405,6 +425,7 @@ impl BaseInteriorState {
         }
     }
 
+    /// Toggles a part-kind filter on the arm.
     pub fn toggle_arm_filter(&mut self, arm_hex: Axial, part_kind: InteriorPartKind) {
         if let Some(arm) = self.mechanic_arm_mut(arm_hex) {
             if let Some(index) = arm.filters.iter().position(|kind| *kind == part_kind) {
@@ -415,6 +436,7 @@ impl BaseInteriorState {
         }
     }
 
+    /// Changes a recipe only when the assembler has no inserted or completed parts.
     pub fn set_assembler_recipe(&mut self, hex: Axial, recipe: AssemblerRecipeId) -> bool {
         let Some(node) = self.assembly_node_mut(hex) else {
             return false;
@@ -427,6 +449,7 @@ impl BaseInteriorState {
     }
 }
 
+/// Returns the display label for a machine block type.
 pub fn machine_block_label(kind: MachineBlockType) -> &'static str {
     match kind {
         MachineBlockType::ConveyorBelt => "Conveyor Belt",
@@ -439,6 +462,7 @@ pub fn machine_block_label(kind: MachineBlockType) -> &'static str {
     }
 }
 
+/// Returns the supported assembler recipe IDs in display order.
 pub fn assembly_recipe_ids() -> &'static [AssemblerRecipeId] {
     &[
         AssemblerRecipeId::BuilderTender,
@@ -447,6 +471,7 @@ pub fn assembly_recipe_ids() -> &'static [AssemblerRecipeId] {
     ]
 }
 
+/// Returns the ordered parts required by an assembler recipe.
 pub fn assembly_recipe_parts(recipe: AssemblerRecipeId) -> &'static [InteriorPartKind] {
     match recipe {
         AssemblerRecipeId::BuilderTender => &[
@@ -478,6 +503,7 @@ pub fn assembly_recipe_parts(recipe: AssemblerRecipeId) -> &'static [InteriorPar
     }
 }
 
+/// Returns the part kinds accepted by interior filters.
 pub fn all_interior_filter_parts() -> &'static [InteriorPartKind] {
     &[
         InteriorPartKind::ChassisFrame,
@@ -492,6 +518,7 @@ pub fn all_interior_filter_parts() -> &'static [InteriorPartKind] {
     ]
 }
 
+/// Creates an interior populated with the initial base layout and machine state.
 pub fn default_base_interior() -> BaseInteriorState {
     let mut state = BaseInteriorState {
         blocks: vec![
@@ -656,6 +683,7 @@ fn push_unique_part(parts: &mut Vec<InteriorPartKind>, kind: InteriorPartKind) {
     }
 }
 
+/// Collects the next required part for each compatible assembler output.
 fn arm_output_demands(
     interior: &BaseInteriorState,
     arm: &MechanicArmState,
@@ -706,6 +734,7 @@ fn arm_can_deliver_part(
         .any(|output_hex| output_accepts_part(interior, *output_hex, part))
 }
 
+/// Selects an item matching arm filters and, when available, output demands.
 fn select_stack_part_for_arm(
     interior: &BaseInteriorState,
     arm: &MechanicArmState,
@@ -730,6 +759,7 @@ fn select_stack_part_for_arm(
     None
 }
 
+/// Selects and removes a deliverable part from an allowed neighboring input.
 fn pickup_for_arm(
     interior: &mut BaseInteriorState,
     arm_hex: Axial,
@@ -808,6 +838,7 @@ fn pickup_for_arm(
     None
 }
 
+/// Finds the first configured output that can accept the held part.
 fn delivery_target_for_arm(
     interior: &BaseInteriorState,
     arm_hex: Axial,
@@ -820,6 +851,7 @@ fn delivery_target_for_arm(
         .find(|output_hex| output_accepts_part(interior, *output_hex, held_kind))
 }
 
+/// Transfers a held part to a belt, compatible assembler, or container.
 fn complete_delivery_to_target(
     interior: &mut BaseInteriorState,
     target_hex: Axial,
@@ -858,6 +890,7 @@ fn complete_delivery_to_target(
     false
 }
 
+/// Advances belt items and moves completed items when the next belt is available.
 fn tick_belts(interior: &mut BaseInteriorState, dt: f32) {
     let mut moves: Vec<(usize, Axial)> = Vec::new();
     let snapshot = interior.belt_items.clone();
@@ -905,6 +938,7 @@ fn tick_belts(interior: &mut BaseInteriorState, dt: f32) {
     }
 }
 
+/// Advances arm animation stages and transfers filtered parts between machines.
 fn tick_mechanic_arms(interior: &mut BaseInteriorState, dt: f32) {
     let arm_hexes: Vec<Axial> = interior.mechanic_arms.iter().map(|arm| arm.hex).collect();
     for arm_hex in arm_hexes {
@@ -1012,6 +1046,7 @@ fn tick_mechanic_arms(interior: &mut BaseInteriorState, dt: f32) {
     }
 }
 
+/// Advances conveyor belts, mechanic arms, and logistics forklifts by `dt`.
 pub fn tick_base_interior(interior: &mut BaseInteriorState, dt: f32) {
     interior.ensure_runtime_state();
     tick_belts(interior, dt);

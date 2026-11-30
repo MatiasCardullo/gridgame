@@ -22,6 +22,7 @@ thread_local! {
     static UI_CLICKS_ENABLED: Cell<bool> = const { Cell::new(true) };
 }
 
+/// Reports whether shared UI click handling is currently enabled.
 pub(crate) fn ui_clicks_enabled() -> bool {
     UI_CLICKS_ENABLED.with(Cell::get)
 }
@@ -29,6 +30,7 @@ pub(crate) fn ui_clicks_enabled() -> bool {
 pub struct UiClickScope(bool);
 
 impl UiClickScope {
+    /// Temporarily enables or suppresses UI click handling until this scope drops.
     pub fn new(enabled: bool) -> Self {
         let previous = UI_CLICKS_ENABLED.with(|current| current.replace(enabled));
         Self(previous)
@@ -52,6 +54,7 @@ pub struct UiButtonColors {
 pub trait UiComponent {
     type Response;
 
+    /// Draws the component and returns its interaction result.
     fn draw(&self, mouse: Vec2) -> Self::Response;
 }
 
@@ -63,6 +66,7 @@ pub struct UiButton<'a> {
 }
 
 impl<'a> UiButton<'a> {
+    /// Creates a button with its rectangle, label, font size, and palette.
     pub fn new(rect: Rect, label: &'a str, font_size: f32, colors: UiButtonColors) -> Self {
         Self {
             rect,
@@ -107,6 +111,7 @@ pub struct UiCheckbox<'a> {
 }
 
 impl<'a> UiCheckbox<'a> {
+    /// Creates a checkbox with its initial checked state and display style.
     pub fn new(
         rect: Rect,
         checked: bool,
@@ -168,10 +173,12 @@ impl UiComponent for UiCheckbox<'_> {
     }
 }
 
+/// Draws a UI component and returns its component-specific response.
 pub fn draw_component<T: UiComponent>(component: &T, mouse: Vec2) -> T::Response {
     component.draw(mouse)
 }
 
+/// Draws the control background and returns whether it was clicked and hovered.
 pub(super) fn draw_control_background(
     rect: Rect,
     hit_rect: Rect,
@@ -212,7 +219,7 @@ pub struct BuildPanelResult<T: Copy> {
     pub hovered_tip: Option<&'static str>,
 }
 
-// Draw a simple UI button and return (clicked, hovered).
+/// Draws a button and returns whether it was clicked and hovered.
 pub fn ui_button(
     rect: Rect,
     label: &str,
@@ -223,6 +230,7 @@ pub fn ui_button(
     draw_component(&UiButton::new(rect, label, font_size, colors), mouse)
 }
 
+/// Draws a checkbox and returns whether it was clicked and hovered.
 pub fn ui_checkbox(
     rect: Rect,
     checked: bool,
@@ -237,7 +245,7 @@ pub fn ui_checkbox(
     )
 }
 
-// Draw a horizontal progress bar with background and fill colors.
+/// Draws a horizontal progress bar, clamping progress to the range 0–1.
 pub fn draw_progress_bar(rect: Rect, progress: f32, fg: Color, bg: Color) {
     let clamped = progress.clamp(0.0, 1.0);
     draw_rectangle(rect.x, rect.y, rect.w, rect.h, bg);
@@ -245,7 +253,7 @@ pub fn draw_progress_bar(rect: Rect, progress: f32, fg: Color, bg: Color) {
     draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.2, fg);
 }
 
-// Draw a simple log panel with a list of lines.
+/// Draws a bordered panel containing as many log lines as fit.
 pub fn draw_log_panel(
     rect: Rect,
     lines: &[String],
@@ -266,7 +274,7 @@ pub fn draw_log_panel(
     }
 }
 
-// Draw a consistently styled panel frame.
+/// Draws a filled panel with a border of at least one pixel.
 pub fn draw_panel_frame(rect: Rect, line_thickness: f32, bg: Color, border: Color) {
     draw_rectangle(rect.x, rect.y, rect.w, rect.h, bg);
     draw_rectangle_lines(
@@ -279,7 +287,9 @@ pub fn draw_panel_frame(rect: Rect, line_thickness: f32, bg: Color, border: Colo
     );
 }
 
-// Draw single- or multi-line tooltip text near the mouse and return its rectangle.
+/// Draws a tooltip near the mouse and returns its on-screen rectangle.
+///
+/// Empty text returns a zero-sized rectangle at the mouse position.
 pub fn draw_tooltip(
     text: &str,
     mouse: Vec2,
@@ -316,7 +326,7 @@ pub fn draw_tooltip(
     rect
 }
 
-// Fit text to a maximum width, appending an ellipsis when truncation is needed.
+/// Fits text to a maximum width, appending an ellipsis when truncation is needed.
 pub fn fit_status_text(text: &str, max_width: f32, font_size: u16) -> String {
     if measure_text(text, None, font_size, 1.0).width <= max_width {
         return text.to_string();
@@ -340,7 +350,7 @@ pub fn fit_status_text(text: &str, max_width: f32, font_size: u16) -> String {
     fitted
 }
 
-// Template for the game panel (toggle + container). Returns toggle info.
+/// Draws a game panel shell and reports whether its collapse toggle was clicked.
 pub fn draw_game_panel(
     panel_pos: Vec2,
     panel_size: Vec2,
@@ -415,7 +425,7 @@ pub fn draw_game_panel(
     }
 }
 
-// Draw build panel buttons and return click/hover info. Generic over block type T.
+/// Draws a build panel and reports selection, toggle, and hover interactions.
 pub fn draw_build_panel<T: Copy + PartialEq>(
     panel_pos: Vec2,
     panel_size: Vec2,

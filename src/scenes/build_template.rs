@@ -1507,6 +1507,7 @@ fn hover_summary(state: &PlanetState, hex: Axial) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+/// Runs the 3D base-interior template scene for one frame.
 pub fn run(
     ctx: &FrameContext,
     state: &mut PlanetState,

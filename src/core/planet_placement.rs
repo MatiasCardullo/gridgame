@@ -7,11 +7,13 @@ pub struct BuildingSlot {
 }
 
 impl BuildingSlot {
+    /// Returns whether this slot exists on a cell with the given side count.
     pub fn is_valid(self, side_count: usize) -> bool {
         matches!(side_count, 5 | 6) && usize::from(self.triangle_index) < side_count
     }
 }
 
+/// Tests whether a building slot is valid and not present in `occupied_slots`.
 pub fn building_slot_available(
     slot: BuildingSlot,
     side_count: usize,
@@ -53,6 +55,7 @@ fn shared_face_edge(first_face: u32, second_face: u32, faces: &[[u32; 3]]) -> Op
 }
 
 impl NetworkAnchor {
+    /// Orders the face indices of a side midpoint consistently.
     pub fn canonicalized(self) -> Self {
         match self {
             Self::SideMidpoint {
@@ -66,6 +69,7 @@ impl NetworkAnchor {
         }
     }
 
+    /// Checks that this anchor references valid cells and faces in the topology.
     pub fn is_valid_for_topology(self, neighbors: &[Vec<u32>], faces: &[[u32; 3]]) -> bool {
         match self {
             Self::CellCenter { cell_index } => (cell_index as usize) < neighbors.len(),
@@ -85,6 +89,9 @@ impl NetworkAnchor {
         }
     }
 
+    /// Returns the cells incident to this anchor, sorted by cell index.
+    ///
+    /// Returns an empty vector when a face-based anchor references invalid faces.
     pub fn incident_cells(self, faces: &[[u32; 3]]) -> Vec<u32> {
         match self {
             Self::CellCenter { cell_index } => vec![cell_index],
@@ -140,6 +147,7 @@ pub enum NetworkPlacement {
 }
 
 impl NetworkPlacement {
+    /// Canonicalizes endpoint ordering so equivalent placements compare equally.
     pub fn canonicalized(self) -> Self {
         match self {
             Self::SharedSide {
@@ -174,6 +182,7 @@ impl NetworkPlacement {
         }
     }
 
+    /// Checks placement indices and basic endpoint constraints against a cell count.
     pub fn is_valid(self, cell_count: usize) -> bool {
         match self {
             Self::SharedSide {
@@ -209,6 +218,7 @@ impl NetworkPlacement {
         }
     }
 
+    /// Checks whether the placement's referenced cells are adjacent.
     pub fn is_valid_for_neighbors(self, neighbors: &[Vec<u32>]) -> bool {
         let is_neighbor = |cell: u32, other: u32| {
             neighbors
@@ -236,6 +246,7 @@ impl NetworkPlacement {
         }
     }
 
+    /// Checks placement validity against both adjacency and face topology.
     pub fn is_valid_for_topology(self, neighbors: &[Vec<u32>], faces: &[[u32; 3]]) -> bool {
         match self {
             Self::AnchorSegment { start, end } => {
@@ -247,6 +258,10 @@ impl NetworkPlacement {
         }
     }
 
+    /// Returns the ordered cell path represented by this placement.
+    ///
+    /// Anchor segments with non-center endpoints have no unambiguous cell path
+    /// and return an empty vector.
     pub fn connected_cells(self) -> Vec<u32> {
         match self {
             Self::SharedSide {
@@ -273,6 +288,7 @@ impl NetworkPlacement {
         }
     }
 
+    /// Returns normalized adjacent-cell edges connected by this placement.
     pub fn connected_cell_edges(
         self,
         neighbors: &[Vec<u32>],

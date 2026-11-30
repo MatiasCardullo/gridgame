@@ -1,6 +1,7 @@
 use super::*;
 
 impl PlanetState {
+    /// Loads building state from a compatible snapshot, ignoring unsupported records.
     pub(super) fn load_buildings_snapshot(&mut self, path: &str) {
         let Ok(contents) = fs::read_to_string(path) else {
             return;
@@ -72,6 +73,7 @@ impl PlanetState {
         self.buildings_dirty = ignored_legacy_route;
     }
 
+    /// Serializes and writes the building snapshot when its state is dirty.
     pub(super) fn save_buildings_if_dirty(&mut self, path: &str) {
         if !self.buildings_dirty {
             return;
@@ -119,6 +121,7 @@ impl PlanetState {
         }
     }
 
+    /// Loads persisted network segments and restores the next available ID.
     pub(super) fn load_networks_snapshot(&mut self, path: &str) {
         let Ok(contents) = fs::read_to_string(path) else {
             return;
@@ -144,6 +147,7 @@ impl PlanetState {
         self.networks_dirty = false;
     }
 
+    /// Serializes and writes network state when it has changed.
     pub(super) fn save_networks_if_dirty(&mut self, path: &str) {
         if !self.networks_dirty {
             return;
@@ -163,6 +167,7 @@ impl PlanetState {
         }
     }
 
+    /// Loads unit records and restores runtime units, dropping empty cargo stacks.
     pub(super) fn load_units_snapshot(&mut self, path: &str) {
         let Ok(contents) = fs::read_to_string(path) else {
             return;
@@ -205,6 +210,7 @@ impl PlanetState {
         self.units_dirty = false;
     }
 
+    /// Serializes and writes unit state when it has changed.
     pub(super) fn save_units_if_dirty(&mut self, path: &str) {
         if !self.units_dirty {
             return;

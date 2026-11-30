@@ -4,6 +4,7 @@ fn vec3_is_finite(value: Vec3) -> bool {
     value.x.is_finite() && value.y.is_finite() && value.z.is_finite()
 }
 
+/// Parses three finite, comma- or whitespace-separated vector components.
 fn parse_vec3_input(text: &str, label: &str) -> Result<Vec3, String> {
     let parts = if text.contains(',') {
         text.split(',').collect::<Vec<_>>()
@@ -32,6 +33,7 @@ fn parse_vec3_input(text: &str, label: &str) -> Result<Vec3, String> {
     Ok(value)
 }
 
+/// Parses and validates transform values for the active CAD transform mode.
 pub(super) fn parse_transform_values(mode: TransformMode, text: &str) -> Result<Vec3, String> {
     let values = parse_vec3_input(text, "transform")?;
     match mode {
@@ -57,6 +59,7 @@ pub(super) fn parse_transform_values(mode: TransformMode, text: &str) -> Result<
     }
 }
 
+/// Keeps only the selected axis component, using neutral values on other axes.
 pub(super) fn constrained_transform_values(
     mode: TransformMode,
     axis: TransformAxis,
@@ -75,6 +78,7 @@ pub(super) fn constrained_transform_values(
     }
 }
 
+/// Applies a move, Euler rotation, or scale around the command pivot.
 pub(super) fn transform_position(position: Vec3, command: TransformCommand) -> Vec3 {
     match command.mode {
         TransformMode::Move => position + command.values,
@@ -117,6 +121,7 @@ pub(super) fn transform_position(position: Vec3, command: TransformCommand) -> V
     }
 }
 
+/// Transforms selected mesh vertices after validating indices and finite results.
 pub(super) fn apply_transform_to_indices(
     mesh: &mut EditableMesh,
     indices: &[usize],
@@ -157,6 +162,7 @@ pub(super) fn apply_transform_to_indices(
     Ok(())
 }
 
+/// Reports whether a transform would move vertices by more than the no-op tolerance.
 pub(super) fn transform_has_effect(command: TransformCommand) -> bool {
     match command.mode {
         TransformMode::Move => command.values.length_squared() > 1e-8,

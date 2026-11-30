@@ -105,7 +105,7 @@ fn cell_hover_enabled(distance: f32) -> bool {
     distance <= CELL_HOVER_MAX_DISTANCE
 }
 
-// Wraps an angle to the [-PI, PI] range for smooth camera interpolation.
+/// Builds a camera orientation from forward and up vectors.
 fn quat_from_forward_up(forward: Vec3, up: Vec3) -> Quat {
     let forward = forward.normalize();
     let mut up = up - forward * forward.dot(up);
@@ -268,7 +268,7 @@ fn draw_camera_frustum(camera: &Camera3D, color: Color, far_visual: f32) {
     );
 }
 
-// Draws a rectangular prism aligned to a local forward/side/normal basis.
+/// Draws a rectangular prism aligned to a local forward/side/normal basis.
 fn draw_oriented_prism(
     center: Vec3,
     forward: Vec3,
@@ -365,7 +365,7 @@ pub struct PlanetTextureData {
     heightmap_pixels: Vec<u8>,
 }
 
-// Ensures the planet data folder exists and migrates legacy files into it.
+/// Ensures the planet data folder exists and migrates legacy files into it.
 fn ensure_planet_data_dir() {
     let _ = fs::create_dir_all(PLANET_DATA_DIR);
     let files = [
@@ -381,6 +381,7 @@ fn ensure_planet_data_dir() {
     }
 }
 
+/// Builds the simulation hex grid on a worker thread and returns its receiver.
 fn start_hex_grid_build(
     cache_path: &'static str,
     freq: i32,
@@ -429,6 +430,7 @@ struct SimWorldBuildResult {
     took_ms: u128,
 }
 
+/// Generates or loads planet resources on a worker thread for the current seed/config.
 fn start_sim_world_build(
     path: &'static str,
     grid: HexGrid,
@@ -666,7 +668,7 @@ fn is_user_buildable_building(kind: PlanetBuildingKind) -> bool {
     )
 }
 
-// Returns construction time in seconds for planet buildings.
+/// Returns construction time in seconds for planet buildings.
 fn planet_build_time(kind: PlanetBuildingKind) -> f32 {
     match kind {
         PlanetBuildingKind::SpacePod => 0.0,
@@ -682,7 +684,7 @@ fn planet_build_time(kind: PlanetBuildingKind) -> f32 {
     }
 }
 
-// Returns construction material requirements per planet building kind.
+/// Returns construction material requirements per planet building kind.
 fn planet_build_requirements(kind: PlanetBuildingKind) -> Vec<PlanetResourceStack> {
     match kind {
         PlanetBuildingKind::SpacePod => vec![],
@@ -773,7 +775,7 @@ fn planet_build_requirements(kind: PlanetBuildingKind) -> Vec<PlanetResourceStac
     }
 }
 
-// Adds a resource amount to building storage.
+/// Adds a resource amount to building storage.
 fn add_storage_amount(
     storage: &mut HashMap<PlanetResourceKind, u32>,
     kind: PlanetResourceKind,
@@ -789,7 +791,7 @@ fn default_true() -> bool {
     true
 }
 
-// Returns true if a building is still under construction.
+/// Returns true if a building is still under construction.
 fn planet_is_under_construction(building: &PlanetBuildingState) -> bool {
     building.build_time > 0.0 && building.build_progress < building.build_time
 }
@@ -1213,6 +1215,7 @@ pub struct PlanetState {
 }
 
 impl PlanetState {
+    /// Persists dirty simulation, building, network, and unit state snapshots.
     pub fn save_gameplay_state(&mut self) {
         if let Some(sim_world) = self.sim_world.as_mut() {
             sim_world.save_if_dirty(PLANET_RESOURCES_PATH);
@@ -1222,6 +1225,7 @@ impl PlanetState {
         self.save_units_if_dirty(PLANET_UNITS_PATH);
     }
 
+    /// Applies a planet-scene API command and returns its protocol response.
     pub fn handle_api_command(&mut self, command: ApiCommand) -> ApiReply {
         match command {
             ApiCommand::Screenshot => ApiReply::error(
@@ -1974,6 +1978,7 @@ impl PlanetState {
         ApiReply::json(200, response)
     }
 
+    /// Validates and creates an API-requested unit, consuming a kit when required.
     fn spawn_api_unit(
         &mut self,
         depot: u32,
@@ -2094,6 +2099,7 @@ impl PlanetState {
         )
     }
 
+    /// Creates a planet state from completed relief and texture build data.
     pub fn from_build_data(data: PlanetBuildData) -> Self {
         let PlanetBuildData {
             config,
@@ -2119,6 +2125,7 @@ impl PlanetState {
         state
     }
 
+    /// Creates the initial planet state while relief geometry may still be loading.
     pub fn from_texture_data(data: PlanetTextureData) -> Self {
         let PlanetTextureData {
             config,
@@ -2258,6 +2265,7 @@ impl PlanetState {
         state
     }
 
+    /// Applies asynchronously generated relief geometry to the active planet.
     pub fn apply_relief_build_data(&mut self, data: PlanetBuildData) {
         let PlanetBuildData {
             config,
@@ -2269,6 +2277,7 @@ impl PlanetState {
         self.apply_relief_payload(config, mesh_data, face_normals, sector_values);
     }
 
+    /// Replaces relief geometry and refreshes caches and simulation-derived state.
     fn apply_relief_payload(
         &mut self,
         config: PlanetNoiseConfig,
@@ -2299,6 +2308,9 @@ impl PlanetState {
         self.relief_available = true;
     }
 
+    /// Begins editing the interior of a space pod at the given simulation cell.
+    ///
+    /// Returns `false` when that cell has no space pod.
     pub fn begin_base_interior_edit(&mut self, cell_index: u32) -> bool {
         if self
             .building_of_kind(cell_index, PlanetBuildingKind::SpacePod)
@@ -2310,11 +2322,13 @@ impl PlanetState {
         true
     }
 
+    /// Exits interior editing and clears any active arm-picking mode.
     pub fn clear_base_interior_edit(&mut self) {
         self.editing_base_cell = None;
         self.interior_pick_mode = None;
     }
 
+    /// Returns the currently edited space-pod interior, if one is active.
     pub fn active_base_interior(&self) -> Option<&BaseInteriorState> {
         let cell_index = self.editing_base_cell?;
         self.building_of_kind(cell_index, PlanetBuildingKind::SpacePod)?
@@ -2322,6 +2336,7 @@ impl PlanetState {
             .as_ref()
     }
 
+    /// Mutably returns the currently edited space-pod interior, if present.
     pub fn active_base_interior_mut(&mut self) -> Option<&mut BaseInteriorState> {
         let cell_index = self.editing_base_cell?;
         self.building_of_kind_mut(cell_index, PlanetBuildingKind::SpacePod)?
@@ -2329,30 +2344,37 @@ impl PlanetState {
             .as_mut()
     }
 
+    /// Returns the cell index of the currently edited base.
     pub fn active_base_cell(&self) -> Option<u32> {
         self.editing_base_cell
     }
 
+    /// Returns the active interior component-picking mode.
     pub fn interior_pick_mode(&self) -> Option<InteriorPickMode> {
         self.interior_pick_mode
     }
 
+    /// Starts choosing output cells for the mechanic arm at `arm_hex`.
     pub fn begin_arm_output_pick(&mut self, arm_hex: Axial) {
         self.interior_pick_mode = Some(InteriorPickMode::ArmOutputs(arm_hex));
     }
 
+    /// Starts choosing input cells for the mechanic arm at `arm_hex`.
     pub fn begin_arm_input_pick(&mut self, arm_hex: Axial) {
         self.interior_pick_mode = Some(InteriorPickMode::ArmInputs(arm_hex));
     }
 
+    /// Cancels the active interior input/output picking mode.
     pub fn clear_interior_pick_mode(&mut self) {
         self.interior_pick_mode = None;
     }
 
+    /// Marks the planet's building snapshot as needing persistence.
     pub fn mark_buildings_dirty(&mut self) {
         self.buildings_dirty = true;
     }
 
+    /// Advances the active base interior simulation and marks it dirty.
     pub fn tick_active_base_interior(&mut self, dt: f32) {
         if let Some(interior) = self.active_base_interior_mut() {
             tick_base_interior(interior, dt);
@@ -2360,6 +2382,7 @@ impl PlanetState {
         }
     }
 
+    /// Counts builder-tender kits stored in all planet base interiors.
     pub fn available_builder_tender_kits(&self) -> u32 {
         self.buildings
             .values()
@@ -2381,7 +2404,7 @@ impl PlanetState {
         }
     }
 
-    // Rebuilds planet meshes from current noise settings.
+    /// Rebuilds planet meshes from current noise settings.
     fn regenerate(&mut self, size: u16) {
         self.request_regen();
         let _ = size;
@@ -2405,7 +2428,7 @@ impl PlanetState {
         true
     }
 
-    // Persists the current height snapshot to a JSON file.
+    /// Persists the current height snapshot to a JSON file.
     fn save_heightmap(&self, size: u16, path: &str) {
         let snapshot = PlanetNoiseSnapshot {
             config: self.config,
@@ -2418,7 +2441,7 @@ impl PlanetState {
         let _ = size;
     }
 
-    // Loads a height snapshot from JSON and regenerates meshes.
+    /// Loads a height snapshot from JSON and regenerates meshes.
     fn load_heightmap(&mut self, path: &str) {
         let Ok(contents) = fs::read_to_string(path) else {
             return;
@@ -2434,6 +2457,7 @@ impl PlanetState {
         self.regenerate(512);
     }
 
+    /// Invalidates relief caches and requests terrain regeneration after edits.
     pub(crate) fn debug_on_controls_changed(&mut self) {
         self.relief_cache.clear();
         self.pending_relief_key = None;
@@ -2441,14 +2465,17 @@ impl PlanetState {
         self.regenerate(512);
     }
 
+    /// Loads a saved terrain snapshot and requests regenerated relief geometry.
     pub(crate) fn debug_load_heightmap(&mut self, path: &str) {
         self.load_heightmap(path);
     }
 
+    /// Saves the current terrain configuration and sector values to a snapshot.
     pub(crate) fn debug_save_heightmap(&self, path: &str) {
         self.save_heightmap(512, path);
     }
 
+    /// Reports whether a simulation cell is valid and available for construction.
     pub fn can_build_on_sim_cell(&self, cell_index: u32) -> bool {
         self.sim_world
             .as_ref()
@@ -2456,6 +2483,7 @@ impl PlanetState {
             .unwrap_or(false)
     }
 
+    /// Places the initial space pod when no pod exists and the simulation grid is ready.
     fn seed_starter_space_pod(&mut self) {
         if self
             .buildings
@@ -2619,6 +2647,7 @@ impl PlanetState {
             .filter(|&sides| sides == 5 || sides == 6)
     }
 
+    /// Checks cell availability, terrain rules, and building-slot constraints.
     fn can_place_building(
         &self,
         cell_index: u32,
@@ -2655,6 +2684,7 @@ impl PlanetState {
         }
     }
 
+    /// Places a building in a valid cell slot and marks its snapshot dirty.
     fn place_building(
         &mut self,
         cell_index: u32,
@@ -2707,6 +2737,7 @@ impl PlanetState {
         true
     }
 
+    /// Removes the building at a slot and updates dependent unit and network state.
     fn remove_building(&mut self, cell_index: u32, triangle_index: u8) -> bool {
         let slot = BuildingSlot {
             cell_index,
@@ -2761,6 +2792,7 @@ impl PlanetState {
                 .any(|segment| segment.kind == kind && segment.placement == placement)
     }
 
+    /// Adds a valid network segment and returns its allocated ID.
     fn place_network(&mut self, kind: NetworkKind, placement: NetworkPlacement) -> Option<u32> {
         let placement = placement.canonicalized();
         if !self.can_place_network(kind, placement) {
@@ -2791,7 +2823,7 @@ impl PlanetState {
         true
     }
 
-    // Returns available storage capacity for a placed building.
+    /// Returns available storage capacity for a placed building.
     fn storage_space_left(&self, slot: BuildingSlot) -> u32 {
         let Some(building) = self.buildings.get(&slot) else {
             return 0;
@@ -2801,7 +2833,7 @@ impl PlanetState {
         capacity.saturating_sub(used)
     }
 
-    // Stores mined units into one building inventory, capped by its capacity.
+    /// Stores mined units into one building inventory, capped by its capacity.
     fn push_to_building_storage(
         &mut self,
         slot: BuildingSlot,
@@ -3028,7 +3060,7 @@ impl PlanetState {
         }
     }
 
-    // Advances construction and unit simulation for the planet scene.
+    /// Advances construction and unit simulation for the planet scene.
     fn update_units_and_construction(&mut self, dt: f32) {
         let Some(sim_grid) = self.sim_grid.as_ref() else {
             return;
@@ -3132,7 +3164,7 @@ impl PlanetState {
         }
     }
 
-    // Rebuilds the low-detail fallback relief mesh and reapplies current texture.
+    /// Rebuilds the low-detail fallback relief mesh and reapplies current texture.
     fn rebuild_fallback_relief_meshes(&mut self) {
         let (fallback_mesh_data, _, _) = build_planet_chunk_data(
             &self.sector_vertices,
@@ -3152,7 +3184,7 @@ impl PlanetState {
         }
     }
 
-    // Requests a background regeneration of meshes.
+    /// Requests a background regeneration of meshes.
     fn request_regen(&mut self) {
         if self.regen_in_progress {
             planet_perf_log(&format!(
@@ -3170,7 +3202,7 @@ impl PlanetState {
         self.start_regen(self.regen_version);
     }
 
-    // Starts async regeneration jobs for relief chunks and (when needed) texture.
+    /// Starts async regeneration jobs for relief chunks and (when needed) texture.
     fn start_regen(&mut self, version: u64) {
         let config = self.config;
         let subdivisions = self.config.subdivisions as usize;
@@ -3307,7 +3339,7 @@ impl PlanetState {
         self.regen_pending = false;
     }
 
-    // Polls finished async jobs and swaps generated data into active meshes/texture.
+    /// Polls finished async jobs and swaps generated data into active meshes/texture.
     fn poll_regen(&mut self) {
         let Some(rx) = &self.regen_rx else {
             return;
@@ -3409,7 +3441,7 @@ impl PlanetState {
     }
 }
 
-// Subdivides triangle faces by inserting normalized midpoints.
+/// Subdivides triangle faces by inserting normalized midpoints.
 fn subdivide_faces(vertices: &mut Vec<Vec3>, faces: &[[usize; 3]]) -> Vec<[usize; 3]> {
     let mut mid_cache: HashMap<(usize, usize), usize> = HashMap::new();
     let mut new_faces = Vec::with_capacity(faces.len() * 4);
@@ -3517,7 +3549,8 @@ fn clone_meshes(meshes: &[Mesh]) -> Vec<Mesh> {
     meshes.iter().map(clone_mesh).collect()
 }
 
-// Builds mesh data for a set of triangle faces.
+/// Builds mesh data for a set of triangle faces.
+/// Builds rendered mesh data and terrain attributes for the supplied planet faces.
 fn build_planet_chunk_data_for_faces(
     base_vertices: &[Vec3],
     faces_in: &[[usize; 3]],
@@ -3621,7 +3654,7 @@ fn build_planet_chunk_data_for_faces(
     (meshes, face_normals, sector_values)
 }
 
-// Builds mesh data for each base triangle face of the icosahedron.
+/// Builds mesh data for each base triangle face of the icosahedron.
 fn build_planet_chunk_data(
     base_vertices: &[Vec3],
     sector_faces: &[[usize; 3]],
@@ -3642,7 +3675,7 @@ fn build_planet_chunk_data(
     )
 }
 
-// Computes a point along the great-circle arc between two directions.
+/// Computes a point along the great-circle arc between two directions.
 fn great_circle_point(start: Vec3, end: Vec3, t: f32) -> Vec3 {
     let start = start.normalize();
     let end = end.normalize();
@@ -4642,7 +4675,7 @@ fn hovered_hex_vertex(hex_grid: &HexGrid, hover_dir: Vec3, base_face_index: usiz
     Some(best_index)
 }
 
-// Computes the minimum center-to-edge distance (apothem) across all grid cells on the unit sphere.
+/// Computes the minimum center-to-edge distance (apothem) across all grid cells on the unit sphere.
 fn min_cell_edge_distance_unit(hex_grid: &HexGrid) -> f32 {
     let mut min_dist = f32::MAX;
     for (vertex_index, vertex_dir) in hex_grid.vertices.iter().enumerate() {
@@ -4721,7 +4754,8 @@ fn cell_building_geometry(points: &[Vec2]) -> Option<(f32, f32)> {
     Some((apothem, apothem / cos_half))
 }
 
-// Draws a filled triangle into an RGBA8 image buffer.
+/// Draws a filled triangle into an RGBA8 image buffer.
+/// Rasterizes one triangle into an RGBA8 buffer using barycentric coverage.
 fn draw_triangle_rgba(
     pixels: &mut [u8],
     width: usize,
@@ -4756,7 +4790,8 @@ fn draw_triangle_rgba(
     }
 }
 
-// Draws a filled convex polygon (fan triangulation) into an RGBA8 image buffer.
+/// Draws a filled convex polygon (fan triangulation) into an RGBA8 image buffer.
+/// Rasterizes a convex polygon into an RGBA8 image buffer.
 fn draw_polygon_filled_rgba(
     pixels: &mut [u8],
     width: usize,
@@ -4781,7 +4816,7 @@ fn regular_polygon(center: Vec2, radius: f32, sides: usize) -> Vec<Vec2> {
     poly
 }
 
-// Saves a flat equilateral-triangle PNG filled with a regular hex grid (cells_per_side per edge).
+/// Saves a flat equilateral-triangle PNG filled with a regular hex grid (cells_per_side per edge).
 fn save_test_triangle_hex_grid_png(path: &str, cells_per_side: i32, size: u16) {
     let side_len = cells_per_side.max(1);
     let n = side_len - 1;
@@ -4844,7 +4879,7 @@ fn save_test_triangle_hex_grid_png(path: &str, cells_per_side: i32, size: u16) {
     image.export_png(path);
 }
 
-// Draws a great-circle arc between two points on the sphere.
+/// Draws a great-circle arc between two points on the sphere.
 fn draw_arc_on_sphere(start: Vec3, end: Vec3, radius: f32, segments: usize, color: Color) {
     let start = start.normalize();
     let end = end.normalize();
@@ -4857,7 +4892,7 @@ fn draw_arc_on_sphere(start: Vec3, end: Vec3, radius: f32, segments: usize, colo
     }
 }
 
-// Builds a ray from screen-space mouse coordinates in world space.
+/// Builds a ray from screen-space mouse coordinates in world space.
 fn ray_from_mouse(camera: &Camera3D, mouse: Vec2) -> Option<(Vec3, Vec3)> {
     let x = (mouse.x / screen_width()) * 2.0 - 1.0;
     let y = 1.0 - (mouse.y / screen_height()) * 2.0;
@@ -4873,7 +4908,7 @@ fn ray_from_mouse(camera: &Camera3D, mouse: Vec2) -> Option<(Vec3, Vec3)> {
     Some((p0, dir))
 }
 
-// Intersects a ray with a sphere, returning the nearest hit point.
+/// Intersects a ray with a sphere, returning the nearest hit point.
 fn ray_sphere_intersection(origin: Vec3, dir: Vec3, radius: f32) -> Option<Vec3> {
     let b = 2.0 * origin.dot(dir);
     let c = origin.dot(origin) - radius * radius;
@@ -4891,7 +4926,7 @@ fn ray_sphere_intersection(origin: Vec3, dir: Vec3, radius: f32) -> Option<Vec3>
     Some(origin + dir * t)
 }
 
-// Finds the face whose normal most aligns with the hit direction.
+/// Finds the face whose normal most aligns with the hit direction.
 fn hovered_face(hit_point: Vec3, faces: &[[usize; 3]], vertices: &[Vec3]) -> Option<usize> {
     let dir = hit_point.normalize();
     let mut best: Option<(f32, usize)> = None;
@@ -4957,7 +4992,7 @@ fn face_group_info(face_index: usize, total_faces: usize) -> (usize, usize) {
 }
 
 // For base-face mode this returns only the Greek letter.
-// For close mode this returns "Letter+subface".
+/// For close mode this returns "Letter+subface".
 fn face_name(face_index: usize, total_faces: usize, include_subface: bool) -> String {
     let (base_index, subface_number) = face_group_info(face_index, total_faces);
     let letter = greek_face_letter(base_index);
@@ -4968,7 +5003,7 @@ fn face_name(face_index: usize, total_faces: usize, include_subface: bool) -> St
     }
 }
 
-// Computes a consistent outward normal for a face.
+/// Computes a consistent outward normal for a face.
 fn face_normal(vertices: &[Vec3], face: [usize; 3]) -> Vec3 {
     let a = vertices[face[0]];
     let b = vertices[face[1]];
@@ -4984,7 +5019,7 @@ fn face_normal(vertices: &[Vec3], face: [usize; 3]) -> Vec3 {
     normal
 }
 
-// Computes unit face centers for frustum checks and highlighting.
+/// Computes unit face centers for frustum checks and highlighting.
 fn build_face_centers(vertices: &[Vec3], faces: &[[usize; 3]]) -> Vec<Vec3> {
     faces
         .iter()
@@ -4997,7 +5032,7 @@ fn build_face_centers(vertices: &[Vec3], faces: &[[usize; 3]]) -> Vec<Vec3> {
         .collect()
 }
 
-// Projects a 3D point into screen space and clips off-screen points.
+/// Projects a 3D point into screen space and clips off-screen points.
 fn project_to_screen(camera: &Camera3D, point: Vec3) -> Option<Vec2> {
     let mat = camera.matrix();
     let clip = mat * vec4(point.x, point.y, point.z, 1.0);
@@ -5014,7 +5049,7 @@ fn project_to_screen(camera: &Camera3D, point: Vec3) -> Option<Vec2> {
     ))
 }
 
-// Checks whether a point lies within the camera frustum (with optional padding).
+/// Checks whether a point lies within the camera frustum (with optional padding).
 fn point_in_frustum(camera: &Camera3D, point: Vec3, pad: f32) -> bool {
     let mat = camera.matrix();
     let clip = mat * vec4(point.x, point.y, point.z, 1.0);
@@ -5026,7 +5061,7 @@ fn point_in_frustum(camera: &Camera3D, point: Vec3, pad: f32) -> bool {
     ndc.x.abs() <= limit && ndc.y.abs() <= limit && ndc.z >= -limit && ndc.z <= limit
 }
 
-// Converts a normal direction to equirectangular UVs.
+/// Converts a normal direction to equirectangular UVs.
 fn uv_from_normal(normal: Vec3) -> Vec2 {
     let n = normal.normalize();
     let u = 0.5 + n.z.atan2(n.x) / std::f32::consts::TAU;
@@ -5224,7 +5259,7 @@ fn blend_focus_camera(
     (position, target, up)
 }
 
-// Maps camera distance to mesh subdivision detail levels.
+/// Maps camera distance to mesh subdivision detail levels.
 fn zoom_to_subdivisions(distance: f32) -> u8 {
     if distance < 4.0 {
         5
@@ -5287,7 +5322,7 @@ fn zoom_to_subdivisions_hysteresis(distance: f32, current: u8) -> u8 {
     }
 }
 
-// Runs the planet scene frame update and rendering.
+/// Runs the planet scene frame update and rendering.
 pub fn run(
     ctx: &FrameContext,
     state: &mut PlanetState,

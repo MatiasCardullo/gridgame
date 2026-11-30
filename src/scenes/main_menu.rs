@@ -6,7 +6,7 @@ use crate::core::ui::{
 use crate::core::{Axial, FrameContext, PlacedBlock, Scene, TileData, Unit, save_map};
 use std::collections::HashMap;
 
-// Render and handle input for the main menu scene.
+/// Render and handle input for the main menu scene.
 pub fn run(
     ctx: &FrameContext,
     blocks: &mut HashMap<Axial, PlacedBlock>,

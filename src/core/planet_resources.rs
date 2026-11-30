@@ -183,6 +183,7 @@ pub struct PlanetSimWorld {
 }
 
 #[cfg(test)]
+/// Creates a minimal simulation world with the supplied cells for tests.
 pub(crate) fn sim_world_for_tests(cells: Vec<PlanetCellState>) -> PlanetSimWorld {
     PlanetSimWorld {
         sim_freq: 1,
@@ -194,6 +195,7 @@ pub(crate) fn sim_world_for_tests(cells: Vec<PlanetCellState>) -> PlanetSimWorld
 }
 
 impl PlanetSimWorld {
+    /// Returns whether the indexed simulation cell can host a building.
     pub fn can_build(&self, cell_index: u32) -> bool {
         self.cells
             .get(cell_index as usize)
@@ -201,6 +203,8 @@ impl PlanetSimWorld {
             .unwrap_or(false)
     }
 
+    /// Extracts up to `amount` units from a cell, distributing extraction among
+    /// its active deposits and returning totals grouped by resource kind.
     #[allow(dead_code)]
     pub fn extract_from_cell(
         &mut self,
@@ -256,6 +260,7 @@ impl PlanetSimWorld {
         mined
     }
 
+    /// Persists the world snapshot when mutations have marked it dirty.
     pub fn save_if_dirty(&mut self, path: &str) {
         if !self.dirty {
             return;
@@ -275,6 +280,7 @@ struct CellMetrics {
     volcanic: f32,
 }
 
+/// Loads a compatible simulation snapshot or generates and saves a new world.
 pub fn build_or_load_sim_world(
     path: &str,
     sim_grid: &HexGrid,
@@ -290,6 +296,7 @@ pub fn build_or_load_sim_world(
     world
 }
 
+/// Classifies terrain height relative to sea level and the coastal band.
 pub fn classify_surface(height: f32, sea_level: f32) -> PlanetSurfaceClass {
     if height < sea_level {
         PlanetSurfaceClass::Water
@@ -300,6 +307,7 @@ pub fn classify_surface(height: f32, sea_level: f32) -> PlanetSurfaceClass {
     }
 }
 
+/// Computes terrain metrics, lithology, deposits, and buildability for every cell.
 fn generate_world(
     sim_grid: &HexGrid,
     config: &PlanetNoiseConfig,
@@ -363,6 +371,7 @@ fn generate_world(
     }
 }
 
+/// Selects the highest-scoring rock type from local terrain and seeded noise.
 fn choose_lithology(
     metric: &CellMetrics,
     surface: PlanetSurfaceClass,
@@ -404,6 +413,7 @@ fn choose_lithology(
     best.0
 }
 
+/// Generates resource deposits using terrain, lithology, and seeded mineral fields.
 fn generate_deposits(
     metric: &CellMetrics,
     surface: PlanetSurfaceClass,
@@ -710,6 +720,7 @@ fn rand01_dir(dir: Vec3, seed: u64) -> f32 {
     (x as f64 / u64::MAX as f64) as f32
 }
 
+/// Loads a simulation snapshot only when its grid, seed, and config key match.
 fn load_snapshot(
     path: &str,
     sim_freq: i32,
@@ -801,6 +812,7 @@ fn load_snapshot(
     })
 }
 
+/// Writes the versioned binary simulation snapshot.
 fn save_snapshot(path: &str, world: &PlanetSimWorld) {
     let Ok(file) = File::create(path) else {
         return;

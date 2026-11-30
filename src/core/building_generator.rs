@@ -150,6 +150,7 @@ pub struct PerimeterEdge {
     pub edge_offset: f32,
 }
 
+/// Returns the narrowest footprint width, which limits generated opening width.
 pub fn maximum_window_width(parameters: &BuildingParameters) -> f32 {
     parameters
         .sections
@@ -158,10 +159,12 @@ pub fn maximum_window_width(parameters: &BuildingParameters) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
+/// Returns the maximum regular-window gap based on the narrowest section.
 pub fn maximum_window_gap(parameters: &BuildingParameters) -> f32 {
     maximum_window_width(parameters) * 0.5
 }
 
+/// Checks whether an upper-floor door can open onto an adjoining flat roof.
 pub fn roof_access_door_supported(
     parameters: &BuildingParameters,
     section_index: usize,
@@ -195,6 +198,7 @@ pub fn roof_access_door_supported(
     })
 }
 
+/// Checks whether an upper-floor window is exposed beside an adjoining flat roof.
 pub fn roof_exposed_window_supported(
     parameters: &BuildingParameters,
     section_index: usize,
@@ -312,6 +316,9 @@ impl MeshBuilder {
     }
 }
 
+/// Validates a complete building design, including exterior door coverage.
+///
+/// Returns an error describing the first invalid dimension, layout, or opening.
 pub fn validate_building_parameters(parameters: &BuildingParameters) -> Result<(), String> {
     validate_building_parameters_internal(parameters, true)
 }
@@ -320,6 +327,7 @@ fn validate_building_draft_parameters(parameters: &BuildingParameters) -> Result
     validate_building_parameters_internal(parameters, false)
 }
 
+/// Validates dimensions, section layout, openings, and optionally door coverage.
 fn validate_building_parameters_internal(
     parameters: &BuildingParameters,
     require_complete_door_coverage: bool,
@@ -529,11 +537,13 @@ fn opening_overlaps_perimeter(opening: &FacadeOpening, perimeter: &[PerimeterEdg
     })
 }
 
+/// Verifies that every connected group of sections has an exterior ground-floor door.
 pub fn validate_building_door_coverage(parameters: &BuildingParameters) -> Result<(), String> {
     let edges = perimeter_edges(parameters)?;
     validate_door_coverage(parameters, &edges)
 }
 
+/// Ensures every section and connected section group has a ground-floor exit.
 fn validate_door_coverage(
     parameters: &BuildingParameters,
     perimeter: &[PerimeterEdge],
@@ -654,6 +664,7 @@ fn validate_footprint_dimension(value: f32, label: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Returns evenly spaced regular-window offsets that fit an edge and its minimum gaps.
 pub(crate) fn regular_window_offsets(edge_length: f32, width: f32, minimum_gap: f32) -> Vec<f32> {
     if !edge_length.is_finite()
         || !width.is_finite()
@@ -679,6 +690,7 @@ pub(crate) fn regular_window_offsets(edge_length: f32, width: f32, minimum_gap: 
         .collect()
 }
 
+/// Computes the exterior perimeter edges after validating the section layout.
 pub fn perimeter_edges(parameters: &BuildingParameters) -> Result<Vec<PerimeterEdge>, String> {
     validate_section_layout(&parameters.sections)?;
     let edges = split_section_edges(parameters);
@@ -711,6 +723,7 @@ pub fn perimeter_edges(parameters: &BuildingParameters) -> Result<Vec<PerimeterE
     Ok(perimeter)
 }
 
+/// Splits section edges at shared boundaries to build matching wall segments.
 fn split_section_edges(parameters: &BuildingParameters) -> Vec<PerimeterEdge> {
     let edges = all_section_edges(parameters);
     let mut segments = Vec::new();
@@ -786,6 +799,7 @@ fn all_section_edges(parameters: &BuildingParameters) -> Vec<PerimeterEdge> {
         .collect()
 }
 
+/// Returns the rotated and translated footprint vertices for a section.
 pub fn footprint_section_points(section: &FootprintSection) -> Vec<[f32; 2]> {
     section_points(section)
         .into_iter()
@@ -793,6 +807,9 @@ pub fn footprint_section_points(section: &FootprintSection) -> Vec<[f32; 2]> {
         .collect()
 }
 
+/// Generates a building mesh and face metadata from the supplied parameters.
+///
+/// Returns an error for invalid parameters or overlapping openings.
 pub fn generate_building(parameters: &BuildingParameters) -> Result<GeneratedBuilding, String> {
     validate_building_parameters(parameters)?;
     let section_heights = parameters
@@ -883,10 +900,14 @@ pub fn generate_building(parameters: &BuildingParameters) -> Result<GeneratedBui
     builder.finish()
 }
 
+/// Returns the sidecar path used to persist building-generator settings.
 pub fn generator_settings_path(mesh_path: &Path) -> PathBuf {
     mesh_path.with_extension("building.json")
 }
 
+/// Loads and validates saved generator settings for a mesh.
+///
+/// Returns `Ok(None)` when no settings sidecar exists.
 pub fn load_generator_settings(mesh_path: &Path) -> Result<Option<BuildingParameters>, String> {
     let path = generator_settings_path(mesh_path);
     if !path.exists() {
@@ -899,6 +920,7 @@ pub fn load_generator_settings(mesh_path: &Path) -> Result<Option<BuildingParame
     Ok(Some(parameters))
 }
 
+/// Validates and writes generator settings next to the mesh.
 pub fn save_generator_settings(
     mesh_path: &Path,
     parameters: &BuildingParameters,
@@ -912,6 +934,7 @@ pub fn save_generator_settings(
     fs::write(&path, json).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// Saves a generated building mesh and its settings under the generated-assets directory.
 pub fn save_generated_building_asset(
     name: &str,
     generated: &GeneratedBuilding,
@@ -1165,6 +1188,7 @@ fn collinear_overlap_length(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> f32 {
     (a1.max(a0).min(c1.max(c0)) - a1.min(a0).max(c1.min(c0))).max(0.0)
 }
 
+/// Creates openings on shared walls, including supported upper-floor windows.
 fn interior_openings(
     parameters: &BuildingParameters,
     wall: &PerimeterEdge,
@@ -1240,6 +1264,7 @@ fn interior_openings(
     openings
 }
 
+/// Collects custom or regular openings that overlap an exterior perimeter edge.
 fn openings_for_edge(parameters: &BuildingParameters, edge: &PerimeterEdge) -> Vec<Opening> {
     let mut openings = parameters
         .doors
@@ -1355,6 +1380,7 @@ fn opening_interval_on_wall(
     }
 }
 
+/// Rejects overlapping openings on the same generated wall segment.
 fn validate_opening_overlaps(openings: &[Opening]) -> Result<(), String> {
     for (index, opening) in openings.iter().enumerate() {
         for other in &openings[index + 1..] {
@@ -1373,6 +1399,7 @@ fn openings_overlap(left: &Opening, right: &Opening) -> bool {
         && right.bottom < left.top - EDGE_EPSILON
 }
 
+/// Builds wall geometry around door and window openings.
 fn add_wall(
     builder: &mut MeshBuilder,
     edge: &PerimeterEdge,
@@ -1594,711 +1621,5 @@ fn vec2(x: f32, y: f32) -> Vec2 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn legacy_square_footprints_load_as_rectangles() {
-        let section: FootprintSection = serde_json::from_str(r#"{"shape":"square"}"#).unwrap();
-        assert_eq!(section.shape, FootprintShape::Rectangle);
-    }
-
-    fn add_doors_for_uncovered_sections(parameters: &mut BuildingParameters) {
-        let edges = perimeter_edges(parameters).unwrap();
-        for section_index in 0..parameters.sections.len() {
-            if parameters
-                .doors
-                .iter()
-                .any(|door| door.section_index == section_index)
-            {
-                continue;
-            }
-            let edge = edges
-                .iter()
-                .rev()
-                .find(|edge| edge.section_index == section_index)
-                .unwrap();
-            let width = edge.length.min(1.0);
-            parameters.doors.push(FacadeOpening {
-                section_index,
-                edge_index: edge.edge_index,
-                floor: 0,
-                offset: edge.edge_offset + (edge.length - width) * 0.5,
-                width,
-                height: 2.2_f32.min(parameters.floor_height),
-                sill: 0.0,
-            });
-        }
-    }
-
-    #[test]
-    fn generates_all_supported_footprint_shapes() {
-        for shape in [
-            FootprintShape::Rectangle,
-            FootprintShape::Triangle,
-            FootprintShape::Hexagon,
-        ] {
-            let mut parameters = BuildingParameters {
-                sections: vec![FootprintSection {
-                    shape,
-                    width: 6.0,
-                    depth: 4.0,
-                    ..FootprintSection::default()
-                }],
-                ..BuildingParameters::default()
-            };
-            add_doors_for_uncovered_sections(&mut parameters);
-            let generated = generate_building(&parameters).unwrap();
-            assert!(!generated.mesh.vertices.is_empty());
-            assert!(generated.mesh.face_count() > 0);
-        }
-    }
-
-    #[test]
-    fn building_requires_an_exterior_door_even_with_multiple_sections() {
-        let mut parameters = BuildingParameters::default();
-        assert!(
-            validate_building_parameters(&parameters)
-                .unwrap_err()
-                .contains("door in section 1")
-        );
-        assert!(generate_building(&parameters).is_err());
-
-        parameters.doors.push(FacadeOpening {
-            section_index: 0,
-            edge_index: 0,
-            floor: 0,
-            offset: 1.0,
-            width: 1.0,
-            height: 2.2,
-            sill: 0.0,
-        });
-        assert!(validate_building_parameters(&parameters).is_ok());
-
-        let mut upper_floor_door = parameters.clone();
-        upper_floor_door.doors[0].floor = 1;
-        assert!(validate_building_door_coverage(&upper_floor_door).is_err());
-
-        parameters.sections.push(FootprintSection {
-            x: 4.0,
-            ..FootprintSection::default()
-        });
-        parameters.doors.push(FacadeOpening {
-            section_index: 1,
-            edge_index: 3,
-            floor: 0,
-            offset: 1.0,
-            width: 1.0,
-            height: 2.2,
-            sill: 0.0,
-        });
-        assert!(validate_building_door_coverage(&parameters).is_ok());
-    }
-
-    #[test]
-    fn connected_sections_allow_internal_doors_but_each_group_needs_an_exterior_exit() {
-        let mut parameters = BuildingParameters {
-            sections: vec![
-                FootprintSection::default(),
-                FootprintSection {
-                    x: 4.0,
-                    ..FootprintSection::default()
-                },
-            ],
-            windows: WindowSettings {
-                mode: WindowMode::None,
-                ..WindowSettings::default()
-            },
-            ..BuildingParameters::default()
-        };
-        parameters.doors.extend([
-            FacadeOpening {
-                section_index: 0,
-                edge_index: 0,
-                floor: 0,
-                offset: 1.0,
-                width: 1.0,
-                height: 2.2,
-                sill: 0.0,
-            },
-            FacadeOpening {
-                section_index: 1,
-                edge_index: 3,
-                floor: 0,
-                offset: 1.0,
-                width: 1.0,
-                height: 2.2,
-                sill: 0.0,
-            },
-        ]);
-        let generated = generate_building(&parameters).unwrap();
-        let interior_walls = generated
-            .metadata
-            .groups
-            .iter()
-            .find(|group| group.name == "Interior Walls")
-            .unwrap();
-        assert!(interior_walls.faces.len() > 2);
-
-        parameters.doors.remove(0);
-        assert!(
-            validate_building_parameters(&parameters)
-                .unwrap_err()
-                .contains("connected group")
-        );
-    }
-
-    #[test]
-    fn generator_settings_can_be_saved_before_all_sections_have_doors() {
-        let directory =
-            std::env::temp_dir().join(format!("gridgame-building-draft-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&directory);
-        fs::create_dir_all(&directory).unwrap();
-        let mesh_path = directory.join("draft.glb");
-        let parameters = BuildingParameters::default();
-
-        save_generator_settings(&mesh_path, &parameters).unwrap();
-        assert_eq!(
-            load_generator_settings(&mesh_path).unwrap(),
-            Some(parameters)
-        );
-
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn adjacent_matching_edges_are_removed_from_the_perimeter() {
-        let parameters = BuildingParameters {
-            sections: vec![
-                FootprintSection {
-                    shape: FootprintShape::Rectangle,
-                    x: -2.0,
-                    width: 4.0,
-                    depth: 4.0,
-                    ..FootprintSection::default()
-                },
-                FootprintSection {
-                    shape: FootprintShape::Rectangle,
-                    x: 2.0,
-                    width: 4.0,
-                    depth: 4.0,
-                    ..FootprintSection::default()
-                },
-            ],
-            windows: WindowSettings {
-                mode: WindowMode::None,
-                ..WindowSettings::default()
-            },
-            ..BuildingParameters::default()
-        };
-        let edges = perimeter_edges(&parameters).unwrap();
-        assert_eq!(edges.len(), 6);
-        assert!(edges.iter().all(|edge| edge.length == 4.0));
-    }
-
-    #[test]
-    fn openings_only_count_as_exterior_when_their_interval_reaches_the_exterior_wall() {
-        let parameters = BuildingParameters {
-            sections: vec![
-                FootprintSection {
-                    x: -2.0,
-                    width: 4.0,
-                    depth: 4.0,
-                    ..FootprintSection::default()
-                },
-                FootprintSection {
-                    x: 2.0,
-                    z: 1.0,
-                    width: 4.0,
-                    depth: 2.0,
-                    ..FootprintSection::default()
-                },
-            ],
-            ..BuildingParameters::default()
-        };
-        let perimeter = perimeter_edges(&parameters).unwrap();
-        let exterior_window = FacadeOpening {
-            section_index: 0,
-            edge_index: 1,
-            floor: 0,
-            offset: 0.5,
-            width: 1.0,
-            height: 1.0,
-            sill: 1.0,
-        };
-        let interior_window = FacadeOpening {
-            offset: 2.5,
-            ..exterior_window
-        };
-
-        assert!(opening_overlaps_perimeter(&exterior_window, &perimeter));
-        assert!(!opening_overlaps_perimeter(&interior_window, &perimeter));
-    }
-
-    #[test]
-    fn a_triangle_can_join_a_rectangle_along_only_part_of_its_edge() {
-        let parameters = BuildingParameters {
-            sections: vec![
-                FootprintSection {
-                    width: 4.0,
-                    depth: 4.0,
-                    ..FootprintSection::default()
-                },
-                FootprintSection {
-                    shape: FootprintShape::Triangle,
-                    x: 3.732_051,
-                    rotation_degrees: 270.0,
-                    ..FootprintSection::default()
-                },
-            ],
-            ..BuildingParameters::default()
-        };
-
-        assert!(validate_section_layout(&parameters.sections).is_ok());
-        assert_eq!(perimeter_edges(&parameters).unwrap().len(), 7);
-    }
-
-    #[test]
-    fn overlapping_sections_are_rejected_and_partial_edge_contacts_are_supported() {
-        let overlap = BuildingParameters {
-            sections: vec![
-                FootprintSection {
-                    x: 0.0,
-                    ..FootprintSection::default()
-                },
-                FootprintSection {
-                    x: 1.0,
-                    ..FootprintSection::default()
-                },
-            ],
-            ..BuildingParameters::default()
-        };
-        assert!(validate_building_parameters(&overlap).is_err());
-
-        let partial_edge = BuildingParameters {
-            sections: vec![
-                FootprintSection {
-                    x: -2.0,
-                    width: 4.0,
-                    depth: 4.0,
-                    ..FootprintSection::default()
-                },
-                FootprintSection {
-                    x: 2.0,
-                    z: 1.0,
-                    width: 4.0,
-                    depth: 2.0,
-                    shape: FootprintShape::Rectangle,
-                    ..FootprintSection::default()
-                },
-            ],
-            windows: WindowSettings {
-                mode: WindowMode::None,
-                ..WindowSettings::default()
-            },
-            ..BuildingParameters::default()
-        };
-        assert!(validate_section_layout(&partial_edge.sections).is_ok());
-        let perimeter = perimeter_edges(&partial_edge).unwrap();
-        assert_eq!(perimeter.len(), 8);
-        assert!(perimeter.iter().any(|edge| {
-            edge.section_index == 0
-                && edge.edge_index == 1
-                && (edge.edge_offset - 0.0).abs() < EDGE_EPSILON
-                && (edge.length - 2.0).abs() < EDGE_EPSILON
-        }));
-
-        let mut partial_edge = partial_edge;
-        add_doors_for_uncovered_sections(&mut partial_edge);
-        let generated = generate_building(&partial_edge).unwrap();
-        assert!(
-            generated
-                .metadata
-                .groups
-                .iter()
-                .any(|group| group.name == "Interior Walls")
-        );
-    }
-
-    #[test]
-    fn rejects_invalid_openings_and_dimensions() {
-        let mut parameters = BuildingParameters::default();
-        parameters.windows.custom.push(FacadeOpening {
-            section_index: 0,
-            edge_index: 0,
-            floor: 0,
-            offset: 3.5,
-            width: 1.0,
-            height: 1.0,
-            sill: 0.5,
-        });
-        assert!(validate_building_parameters(&parameters).is_err());
-
-        parameters.windows.custom.clear();
-        parameters.sections[0].width = f32::NAN;
-        assert!(validate_building_parameters(&parameters).is_err());
-    }
-
-    #[test]
-    fn footprint_dimensions_are_limited_by_the_500_meter_grid() {
-        let parameters = BuildingParameters {
-            sections: vec![FootprintSection {
-                width: 500.0,
-                depth: 500.0,
-                ..FootprintSection::default()
-            }],
-            ..BuildingParameters::default()
-        };
-        assert!(validate_building_draft_parameters(&parameters).is_ok());
-
-        let oversized = BuildingParameters {
-            sections: vec![FootprintSection {
-                width: 500.5,
-                ..FootprintSection::default()
-            }],
-            ..BuildingParameters::default()
-        };
-        assert!(validate_building_draft_parameters(&oversized).is_err());
-    }
-
-    #[test]
-    fn generated_mesh_preserves_roof_opening_and_column_choices() {
-        let mut parameters = BuildingParameters {
-            sections: vec![FootprintSection {
-                floors: 2,
-                ..FootprintSection::default()
-            }],
-            roof: RoofType::Gable,
-            columns: ColumnStyle::Round,
-            windows: WindowSettings {
-                mode: WindowMode::None,
-                ..WindowSettings::default()
-            },
-            ..BuildingParameters::default()
-        };
-        parameters.doors.push(FacadeOpening {
-            section_index: 0,
-            edge_index: 0,
-            floor: 0,
-            offset: 1.5,
-            width: 1.0,
-            height: 2.0,
-            sill: 0.0,
-        });
-        let generated = generate_building(&parameters).unwrap();
-        assert!(generated.mesh.face_count() > 40);
-        assert_eq!(
-            generated.metadata.face_names.len(),
-            generated.mesh.face_count()
-        );
-    }
-
-    #[test]
-    fn custom_windows_are_added_only_at_the_selected_facade() {
-        let mut parameters = BuildingParameters {
-            windows: WindowSettings {
-                mode: WindowMode::Custom,
-                ..WindowSettings::default()
-            },
-            ..BuildingParameters::default()
-        };
-        parameters.windows.custom.push(FacadeOpening {
-            section_index: 0,
-            edge_index: 0,
-            floor: 0,
-            offset: 1.0,
-            width: 1.0,
-            height: 1.0,
-            sill: 1.0,
-        });
-        add_doors_for_uncovered_sections(&mut parameters);
-        let generated = generate_building(&parameters).unwrap();
-        assert!(
-            generated
-                .metadata
-                .groups
-                .iter()
-                .any(|group| group.name == "Windows")
-        );
-    }
-
-    #[test]
-    fn regular_windows_are_spaced_and_clear_of_doors() {
-        let mut parameters = BuildingParameters::default();
-        parameters.doors.push(FacadeOpening {
-            section_index: 0,
-            edge_index: 0,
-            floor: 0,
-            offset: 1.4,
-            width: 1.2,
-            height: 2.1,
-            sill: 0.0,
-        });
-        let generated = generate_building(&parameters).unwrap();
-        let windows = generated
-            .metadata
-            .groups
-            .iter()
-            .find(|group| group.name == "Windows")
-            .unwrap();
-        assert!(!windows.faces.is_empty());
-    }
-
-    #[test]
-    fn regular_window_gap_is_measured_between_edges_and_wall_ends() {
-        let offsets = regular_window_offsets(10.0, 2.0, 2.0);
-        assert_eq!(offsets, vec![2.0, 6.0]);
-        assert!((offsets[0] - 2.0).abs() < 1e-5);
-        assert!((offsets[1] - (offsets[0] + 2.0 + 2.0)).abs() < 1e-5);
-        assert!((10.0 - offsets[1] - 2.0 - 2.0).abs() < 1e-5);
-        assert!(regular_window_offsets(4.9, 1.0, 2.0).is_empty());
-
-        let centered_offsets = regular_window_offsets(11.0, 2.0, 2.0);
-        assert_eq!(centered_offsets, vec![2.5, 6.5]);
-        assert!((centered_offsets[1] - centered_offsets[0] - 4.0).abs() < 1e-5);
-    }
-
-    #[test]
-    fn regular_windows_repeat_across_each_floor() {
-        let mut parameters = BuildingParameters {
-            sections: vec![FootprintSection {
-                floors: 16,
-                ..FootprintSection::default()
-            }],
-            ..BuildingParameters::default()
-        };
-        add_doors_for_uncovered_sections(&mut parameters);
-        let generated = generate_building(&parameters).unwrap();
-        let window_faces = generated
-            .metadata
-            .groups
-            .iter()
-            .find(|group| group.name == "Windows")
-            .unwrap()
-            .faces
-            .len();
-        assert_eq!(window_faces, 16 * 4 * 2 - 2);
-    }
-
-    #[test]
-    fn regular_windows_use_each_sections_own_floor_count() {
-        let parameters = BuildingParameters {
-            sections: vec![
-                FootprintSection::default(),
-                FootprintSection {
-                    x: 4.0,
-                    floors: 3,
-                    ..FootprintSection::default()
-                },
-            ],
-            ..BuildingParameters::default()
-        };
-        let edges = perimeter_edges(&parameters).unwrap();
-        let first_section_edge = edges.iter().find(|edge| edge.section_index == 0).unwrap();
-        let taller_section_edge = edges.iter().find(|edge| edge.section_index == 1).unwrap();
-        assert_eq!(
-            openings_for_edge(&parameters, first_section_edge)
-                .iter()
-                .filter(|opening| opening.window)
-                .count(),
-            1
-        );
-        assert_eq!(
-            openings_for_edge(&parameters, taller_section_edge)
-                .iter()
-                .filter(|opening| opening.window)
-                .count(),
-            3
-        );
-    }
-
-    #[test]
-    fn custom_windows_cannot_exceed_their_sections_floor_count() {
-        let mut parameters = BuildingParameters {
-            sections: vec![FootprintSection {
-                floors: 2,
-                ..FootprintSection::default()
-            }],
-            windows: WindowSettings {
-                mode: WindowMode::Custom,
-                custom: vec![FacadeOpening {
-                    section_index: 0,
-                    edge_index: 0,
-                    floor: 1,
-                    offset: 1.0,
-                    width: 1.0,
-                    height: 1.2,
-                    sill: 0.9,
-                }],
-                ..WindowSettings::default()
-            },
-            ..BuildingParameters::default()
-        };
-        assert!(validate_building_draft_parameters(&parameters).is_ok());
-        parameters.sections[0].floors = 1;
-        assert!(validate_building_draft_parameters(&parameters).is_err());
-    }
-
-    #[test]
-    fn taller_section_gets_windows_above_an_adjoining_flat_roof() {
-        let parameters = BuildingParameters {
-            sections: vec![
-                FootprintSection::default(),
-                FootprintSection {
-                    x: 4.0,
-                    floors: 3,
-                    ..FootprintSection::default()
-                },
-            ],
-            ..BuildingParameters::default()
-        };
-        let edges = all_section_edges(&parameters);
-        let shared_edges = edges
-            .iter()
-            .enumerate()
-            .find_map(|(index, edge)| {
-                edges[index + 1..]
-                    .iter()
-                    .find(|other| {
-                        other.section_index != edge.section_index
-                            && same_edge(
-                                Vec2::from_array(edge.start),
-                                Vec2::from_array(edge.end),
-                                Vec2::from_array(other.start),
-                                Vec2::from_array(other.end),
-                            )
-                    })
-                    .map(|other| vec![*edge, *other])
-            })
-            .unwrap();
-        let openings = interior_openings(&parameters, &shared_edges[0], &shared_edges);
-        let windows = openings
-            .iter()
-            .filter(|opening| opening.window)
-            .collect::<Vec<_>>();
-        assert_eq!(windows.len(), 2);
-        assert!(
-            windows
-                .iter()
-                .all(|opening| opening.bottom >= parameters.floor_height)
-        );
-
-        let upper_edge = shared_edges
-            .iter()
-            .find(|edge| edge.section_index == 1)
-            .unwrap();
-        assert!(roof_access_door_supported(
-            &parameters,
-            upper_edge.section_index,
-            upper_edge.edge_index,
-            1
-        ));
-        assert!(!roof_access_door_supported(
-            &parameters,
-            upper_edge.section_index,
-            upper_edge.edge_index,
-            0
-        ));
-    }
-
-    #[test]
-    fn upper_floor_door_can_open_onto_an_adjoining_flat_roof() {
-        let mut parameters = BuildingParameters {
-            sections: vec![
-                FootprintSection::default(),
-                FootprintSection {
-                    x: 4.0,
-                    floors: 2,
-                    ..FootprintSection::default()
-                },
-            ],
-            ..BuildingParameters::default()
-        };
-        add_doors_for_uncovered_sections(&mut parameters);
-        let upper_edge = all_section_edges(&parameters)
-            .into_iter()
-            .find(|edge| {
-                edge.section_index == 1
-                    && roof_access_door_supported(
-                        &parameters,
-                        edge.section_index,
-                        edge.edge_index,
-                        1,
-                    )
-            })
-            .unwrap();
-        parameters.doors.push(FacadeOpening {
-            section_index: upper_edge.section_index,
-            edge_index: upper_edge.edge_index,
-            floor: 1,
-            offset: 1.0,
-            width: 1.0,
-            height: 2.2,
-            sill: 0.0,
-        });
-        assert!(validate_building_parameters(&parameters).is_ok());
-        parameters.roof = RoofType::Gable;
-        assert!(validate_building_parameters(&parameters).is_err());
-    }
-
-    #[test]
-    fn window_dimensions_follow_floor_height_and_section_width_limits() {
-        let mut parameters = BuildingParameters {
-            windows: WindowSettings {
-                mode: WindowMode::None,
-                spacing: 0.0,
-                width: 4.0,
-                ..WindowSettings::default()
-            },
-            ..BuildingParameters::default()
-        };
-        assert!(validate_building_draft_parameters(&parameters).is_ok());
-
-        parameters.windows.spacing = 2.01;
-        assert!(validate_building_draft_parameters(&parameters).is_err());
-        parameters.windows.spacing = 0.0;
-        parameters.windows.width = 4.01;
-        assert!(validate_building_draft_parameters(&parameters).is_err());
-
-        parameters.windows.width = 1.0;
-        parameters.windows.mode = WindowMode::Regular;
-        parameters.windows.height = parameters.floor_height;
-        assert!(validate_building_draft_parameters(&parameters).is_err());
-        parameters.windows.sill = 0.0;
-        assert!(validate_building_draft_parameters(&parameters).is_ok());
-    }
-
-    #[test]
-    fn generated_asset_saves_mesh_metadata_and_reopenable_settings() {
-        let directory = std::env::temp_dir().join(format!(
-            "gridgame-building-generator-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&directory);
-        fs::create_dir_all(&directory).unwrap();
-        let mut parameters = BuildingParameters::default();
-        add_doors_for_uncovered_sections(&mut parameters);
-        let generated = generate_building(&parameters).unwrap();
-        let path =
-            save_generated_building_asset_at(&directory, "Small Building", &generated, &parameters)
-                .unwrap();
-        assert!(path.exists());
-        assert!(path.with_extension("cad.json").exists());
-        assert_eq!(
-            load_generator_settings(&path).unwrap(),
-            Some(parameters.clone())
-        );
-        assert!(
-            save_generated_building_asset_at(&directory, "Small Building", &generated, &parameters)
-                .is_err()
-        );
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn asset_names_reject_empty_and_long_names() {
-        assert!(asset_slug("   ").is_err());
-        assert!(asset_slug(&"a".repeat(65)).is_err());
-        assert_eq!(asset_slug("My Building 2").unwrap(), "my_building_2");
-    }
-}
+#[path = "../../tests/core/building_generator.rs"]
+mod tests;

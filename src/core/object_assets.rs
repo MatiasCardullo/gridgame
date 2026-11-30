@@ -15,6 +15,7 @@ pub const BUILDING_PREVIEW_CELL_GUIDE_RADIUS: f32 =
 pub const BUILDING_CELL_FILL_RATIO: f32 =
     NORMALIZED_MODEL_EXTENT * BUILDING_PREVIEW_SCALE / BUILDING_PREVIEW_CELL_RADIUS;
 
+/// Returns the mesh bounds center and a scale that fits the normalized model extent.
 pub fn mesh_center_and_scale(mesh: &EditableMesh) -> (Vec3, f32) {
     let Some(first) = mesh.vertices.first() else {
         return (Vec3::ZERO, 1.0);
@@ -31,6 +32,7 @@ pub fn mesh_center_and_scale(mesh: &EditableMesh) -> (Vec3, f32) {
     (center, scale)
 }
 
+/// Converts a planet cell radius to the corresponding normalized building scale.
 pub fn building_model_scale_for_cell(cell_radius: f32) -> f32 {
     cell_radius * BUILDING_CELL_FILL_RATIO / NORMALIZED_MODEL_EXTENT
 }
@@ -43,6 +45,7 @@ pub enum ObjectCategory {
 }
 
 impl ObjectCategory {
+    /// Returns the display label for this catalog category.
     pub fn label(self) -> &'static str {
         match self {
             Self::Buildings => "Buildings",
@@ -126,6 +129,7 @@ pub enum FaceGroupProgram {
 }
 
 #[cfg(test)]
+/// Reflects a conveyor-belt state key, returning an error for malformed keys.
 pub fn reflected_belt_state_key(key: &str) -> Result<String, String> {
     let mut parts = key.split('-');
     let front = parts
@@ -189,6 +193,9 @@ pub struct CustomVariantPattern {
 }
 
 impl VariantConfig {
+    /// Validates variant assignments, state keys, and radial group coverage.
+    ///
+    /// Returns an error describing the first invalid or conflicting assignment.
     pub fn validate(&self) -> Result<(), String> {
         let mut sectors = HashSet::new();
         let mut group_ids = HashSet::new();
@@ -389,6 +396,7 @@ const fn machine(
     }
 }
 
+/// Maps a machine block type to its object catalog ID.
 pub fn machine_object_id(kind: MachineBlockType) -> ObjectId {
     match kind {
         MachineBlockType::ConveyorBelt => ObjectId::ConveyorBelt,
@@ -417,6 +425,8 @@ pub enum MeshPrimitive {
 }
 
 impl EditableMesh {
+    /// Paints selected faces, duplicating shared vertices to avoid recoloring
+    /// adjacent unselected faces.
     pub fn paint_faces(&mut self, faces: &[usize], color: Color) -> Result<(), String> {
         let selected_faces = faces.iter().copied().collect::<HashSet<_>>();
         if selected_faces.is_empty() {
@@ -489,6 +499,7 @@ impl EditableMesh {
         Ok(())
     }
 
+    /// Creates a default mesh for the selected primitive kind.
     pub fn primitive(primitive: MeshPrimitive) -> Self {
         let color = Color::from_rgba(205, 190, 160, 255);
         match primitive {
@@ -520,6 +531,9 @@ impl EditableMesh {
         }
     }
 
+    /// Creates a regular polygon mesh with 3–16 sides.
+    ///
+    /// Returns an error when `sides` is outside that range.
     pub fn regular_polygon(sides: usize) -> Result<Self, String> {
         if !(3..=16).contains(&sides) {
             return Err("Polygon sides must be between 3 and 16".to_string());
@@ -554,6 +568,10 @@ impl EditableMesh {
         }
     }
 
+    /// Validates and draws this mesh using Macroquad.
+    ///
+    /// Returns an error for invalid indices or meshes exceeding Macroquad's
+    /// per-draw vertex limit.
     pub fn render(&self) -> Result<(), String> {
         if self.vertices.len() > u16::MAX as usize + 1 {
             return Err(format!(
@@ -662,6 +680,7 @@ impl EditableMesh {
         EditableMesh::from_positions_and_indices(&positions, &indices, color)
     }
 
+    /// Clones the mesh and applies a position transform to each vertex.
     pub fn transformed(&self, mut transform: impl FnMut(Vec3) -> Vec3) -> Self {
         let mut mesh = self.clone();
         for vertex in &mut mesh.vertices {
@@ -670,10 +689,15 @@ impl EditableMesh {
         mesh
     }
 
+    /// Returns the number of indexed triangles in the mesh.
     pub fn face_count(&self) -> usize {
         self.indices.len() / 3
     }
 
+    /// Copies selected triangles into a compact mesh with remapped vertices.
+    ///
+    /// Returns an error for malformed indices, invalid face numbers, or an
+    /// empty selection.
     pub fn extract_faces(&self, face_indices: &[usize]) -> Result<Self, String> {
         if self.indices.len() % 3 != 0 {
             return Err("mesh index count is not divisible by three".to_string());
@@ -717,6 +741,7 @@ impl EditableMesh {
         Ok(Self { vertices, indices })
     }
 
+    /// Appends another mesh, offsetting and validating its vertex indices.
     pub fn append(&mut self, other: &Self) -> Result<(), String> {
         let offset = u32::try_from(self.vertices.len())
             .map_err(|_| "mesh has too many vertices to edit".to_string())?;
@@ -745,6 +770,7 @@ impl EditableMesh {
     }
 
     #[cfg(test)]
+    /// Returns a copy reflected over the longitudinal plane with winding fixed.
     pub fn reflected_longitudinal(&self) -> Result<Self, String> {
         if self.indices.len() % 3 != 0 {
             return Err("mesh index count is not divisible by three".to_string());
@@ -759,6 +785,10 @@ impl EditableMesh {
         Ok(mesh)
     }
 
+    /// Removes selected triangles and compacts unused vertices.
+    ///
+    /// Returns a mapping from each old face index to its new index, or `None`
+    /// for removed faces.
     pub fn remove_faces(&mut self, removed_faces: &[usize]) -> Result<Vec<Option<usize>>, String> {
         let face_count = self.face_count();
         if self.indices.len() % 3 != 0 {
@@ -819,6 +849,7 @@ impl EditableMesh {
         Ok(face_remap)
     }
 
+    /// Extrudes a triangle along its normal and creates side faces.
     pub fn extrude_face(&mut self, face_index: usize, distance: f32) -> Result<(), String> {
         let start = face_index
             .checked_mul(3)
@@ -865,6 +896,8 @@ impl EditableMesh {
         Ok(())
     }
 
+    /// Copies selected faces reflected across a plane and returns source/copy
+    /// face-index pairs.
     pub fn copy_faces_reflected(
         &mut self,
         face_indices: &[usize],
@@ -915,6 +948,8 @@ impl EditableMesh {
         Ok(copied_faces)
     }
 
+    /// Copies selected faces offset along averaged vertex normals and returns
+    /// source/copy face-index pairs.
     pub fn copy_faces_offset(
         &mut self,
         face_indices: &[usize],
@@ -1000,6 +1035,9 @@ impl EditableMesh {
         Ok(copied_faces)
     }
 
+    /// Splits target faces where cutter geometry or a drawn path intersects them.
+    ///
+    /// Returns the new face indices corresponding to each original face.
     pub fn split_faces_by_intersections(
         &mut self,
         target_faces: &[usize],
@@ -1150,6 +1188,8 @@ impl EditableMesh {
         Ok(face_map)
     }
 
+    /// Rebuilds selected mesh edges as rounded bands and returns the new faces
+    /// generated for each affected original face.
     pub fn fillet_edges(
         &mut self,
         edges: &[(usize, usize)],
@@ -1429,6 +1469,7 @@ impl EditableMesh {
     }
 }
 
+/// Validates face indices, removes duplicates, and returns them in sorted order.
 fn validated_face_selection(
     mesh: &EditableMesh,
     face_indices: &[usize],
@@ -1489,6 +1530,7 @@ fn triangle_vertices(mesh: &EditableMesh, face: usize) -> Result<[Vertex; 3], St
     Ok([a, b, c])
 }
 
+/// Intersects a triangle with a plane and returns the segment between crossings.
 fn triangle_plane_intersection_segment(
     triangle: [Vec3; 3],
     plane_point: Vec3,
@@ -1603,6 +1645,7 @@ fn segments_intersect_2d(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
     (-1e-5..=1.0 + 1e-5).contains(&first_amount) && (-1e-5..=1.0 + 1e-5).contains(&second_amount)
 }
 
+/// Splits a projected target triangle along a cursor path and interpolates its vertices.
 fn split_triangle_by_path(
     triangle: &[ClippedVertex],
     points: &[Vec3],
@@ -1729,6 +1772,7 @@ fn split_triangle_by_path(
     Ok(vec![first, second])
 }
 
+/// Triangulates a clipped polygon while preserving its vertex order.
 fn triangulate_polygon(polygon: &[ClippedVertex]) -> Result<Vec<[usize; 3]>, String> {
     if polygon.len() < 3 {
         return Err("cannot triangulate a degenerate split region".to_string());
@@ -1848,6 +1892,7 @@ fn interpolate_mesh_vertex(a: Vertex, b: Vertex, position: Vec3, t: f32) -> Vert
     vertex
 }
 
+/// Interpolates vertex attributes at a point within a source triangle.
 fn interpolate_triangle_vertex(source: [Vertex; 3], position: Vec3) -> Result<Vertex, String> {
     let [a, b, c] = source;
     let v0 = b.position - a.position;
@@ -1884,6 +1929,7 @@ fn interpolate_triangle_vertex(source: [Vertex; 3], position: Vec3) -> Result<Ve
     Ok(vertex)
 }
 
+/// Clips a polygon to one side of an oriented line, creating intersection vertices.
 fn clip_polygon_by_line(
     polygon: &[ClippedVertex],
     line_start: Vec2,
@@ -1915,6 +1961,7 @@ fn clip_polygon_by_line(
     output
 }
 
+/// Removes adjacent duplicate vertices and a repeated closing vertex.
 fn deduplicate_polygon(polygon: &mut Vec<ClippedVertex>) {
     let mut clean = Vec::with_capacity(polygon.len());
     for vertex in polygon.iter().copied() {
@@ -1936,6 +1983,7 @@ fn deduplicate_polygon(polygon: &mut Vec<ClippedVertex>) {
     *polygon = clean;
 }
 
+/// Computes the signed area of a polygon in its projected 2D coordinates.
 fn polygon_area(polygon: &[ClippedVertex]) -> f32 {
     if polygon.len() < 3 {
         return 0.0;
@@ -1986,6 +2034,7 @@ fn extract_or_empty(mesh: &EditableMesh, faces: &[usize]) -> Result<EditableMesh
 }
 
 impl FaceMetadata {
+    /// Creates empty metadata sized for the given number of mesh faces.
     pub fn for_face_count(face_count: usize) -> Self {
         Self {
             face_names: vec![None; face_count],
@@ -1995,6 +2044,7 @@ impl FaceMetadata {
         }
     }
 
+    /// Validates face assignments and group hierarchy, pruning empty geometry groups.
     fn validate(&mut self, face_count: usize) -> Result<(), String> {
         if self.face_names.len() > face_count {
             return Err(format!(
@@ -2123,10 +2173,12 @@ impl FaceMetadata {
         Ok(())
     }
 
+    /// Looks up a face group by ID.
     pub fn group(&self, id: u64) -> Option<&FaceGroup> {
         self.groups.iter().find(|group| group.id == id)
     }
 
+    /// Returns the ID of the model's radial-repeat group, if configured.
     pub fn radial_main_group_id(&self) -> Option<u64> {
         self.groups
             .iter()
@@ -2134,23 +2186,28 @@ impl FaceMetadata {
             .map(|group| group.id)
     }
 
+    /// Returns the faces owned by a group and its applicable descendants.
     pub fn faces_for_group(&self, group_id: u64) -> Option<Vec<usize>> {
         let group = self.group(group_id)?;
         Some(self.descendant_faces(group_id, group.program != FaceGroupProgram::RadialRepeat))
     }
 
+    /// Returns whether the group or one of its ancestors is locked.
     pub fn group_is_locked(&self, group_id: u64) -> bool {
         self.group_flag_in_ancestors(group_id, true)
     }
 
+    /// Returns whether the group or one of its ancestors is hidden.
     pub fn group_is_hidden(&self, group_id: u64) -> bool {
         self.group_flag_in_ancestors(group_id, false)
     }
 
+    /// Returns whether any parent group is locked.
     pub fn group_has_locked_ancestor(&self, group_id: u64) -> bool {
         self.group_ancestor_has_flag(group_id, true)
     }
 
+    /// Returns whether any parent group is hidden.
     pub fn group_has_hidden_ancestor(&self, group_id: u64) -> bool {
         self.group_ancestor_has_flag(group_id, false)
     }
@@ -2196,6 +2253,7 @@ impl FaceMetadata {
         false
     }
 
+    /// Collects faces belonging to locked groups and their descendants.
     pub fn locked_faces(&self) -> HashSet<usize> {
         self.groups
             .iter()
@@ -2204,6 +2262,7 @@ impl FaceMetadata {
             .collect()
     }
 
+    /// Collects faces belonging to hidden groups and their descendants.
     pub fn hidden_faces(&self) -> HashSet<usize> {
         self.groups
             .iter()
@@ -2212,6 +2271,7 @@ impl FaceMetadata {
             .collect()
     }
 
+    /// Sets a group's lock state, returning an error if its ID is unknown.
     pub fn set_group_locked(&mut self, group_id: u64, locked: bool) -> Result<(), String> {
         let group = self
             .groups
@@ -2222,6 +2282,7 @@ impl FaceMetadata {
         Ok(())
     }
 
+    /// Sets a group's visibility state, returning an error if its ID is unknown.
     pub fn set_group_hidden(&mut self, group_id: u64, hidden: bool) -> Result<(), String> {
         let group = self
             .groups
@@ -2232,6 +2293,9 @@ impl FaceMetadata {
         Ok(())
     }
 
+    /// Composes the radial-repeat geometry for a neighbor condition.
+    ///
+    /// Returns `None` when no radial-repeat group is configured.
     pub fn radial_sector_mesh(
         &self,
         mesh: &EditableMesh,
@@ -2254,6 +2318,7 @@ impl FaceMetadata {
         Ok(Some(composed))
     }
 
+    /// Changes a group's rendering program after validating the resulting hierarchy.
     pub fn set_group_program(
         &mut self,
         group_id: u64,
@@ -2309,10 +2374,12 @@ impl FaceMetadata {
     }
 
     #[cfg(test)]
+    /// Creates a top-level geometry group containing the selected faces.
     pub fn create_group(&mut self, faces: &[usize]) -> Result<u64, String> {
         self.create_group_under(faces, None)
     }
 
+    /// Creates a geometry group under an optional parent and transfers face ownership.
     pub fn create_group_under(
         &mut self,
         faces: &[usize],
@@ -2371,6 +2438,7 @@ impl FaceMetadata {
         });
     }
 
+    /// Assigns faces to a group, removing them from other groups.
     pub fn assign_faces_to_group(&mut self, faces: &[usize], group_id: u64) -> Result<(), String> {
         if !self.groups.iter().any(|group| group.id == group_id) {
             return Err(format!("face group {group_id} does not exist"));
@@ -2399,6 +2467,7 @@ impl FaceMetadata {
         Ok(())
     }
 
+    /// Assigns a non-empty trimmed name to a face.
     pub fn rename_face(&mut self, face: usize, name: String) -> Result<(), String> {
         let name = name.trim().to_string();
         if name.is_empty() {
@@ -2412,6 +2481,7 @@ impl FaceMetadata {
         Ok(())
     }
 
+    /// Assigns a non-empty trimmed name to a group.
     pub fn rename_group(&mut self, group_id: u64, name: String) -> Result<(), String> {
         let name = name.trim().to_string();
         if name.is_empty() {
@@ -2426,6 +2496,7 @@ impl FaceMetadata {
         Ok(())
     }
 
+    /// Removes a group and its descendants, returning all faces they owned.
     pub fn remove_group(&mut self, group_id: u64) -> Result<Vec<usize>, String> {
         let group = self
             .groups
@@ -2459,6 +2530,7 @@ impl FaceMetadata {
         Ok(faces)
     }
 
+    /// Updates face names and group memberships after face deletion.
     pub fn remap_after_face_removal(&mut self, face_remap: &[Option<usize>]) {
         let old_names = std::mem::take(&mut self.face_names);
         self.face_names = face_remap
@@ -2487,6 +2559,7 @@ impl FaceMetadata {
         self.retain_nonempty_geometry_groups();
     }
 
+    /// Propagates face names and group memberships through a face rewrite map.
     pub fn remap_after_face_rewrite(&mut self, face_map: &[Vec<usize>], new_face_count: usize) {
         let old_names = std::mem::take(&mut self.face_names);
         self.face_names = vec![None; new_face_count];
@@ -2511,6 +2584,7 @@ impl FaceMetadata {
         self.retain_nonempty_geometry_groups();
     }
 
+    /// Copies source face names and group memberships to duplicated faces.
     pub fn inherit_copied_faces(&mut self, copied_faces: &[(usize, usize)]) {
         let required = copied_faces
             .iter()
@@ -2539,6 +2613,7 @@ impl FaceMetadata {
         }
     }
 
+    /// Creates an `Extrude` group for the source face and newly generated faces.
     pub fn inherit_group_for_extrusion(
         &mut self,
         source_face: usize,
@@ -2588,6 +2663,7 @@ pub struct ObjectCatalog {
 }
 
 impl ObjectCatalog {
+    /// Loads every object definition, mesh, metadata file, and configured state.
     pub fn load() -> Self {
         let entries = OBJECT_DEFINITIONS
             .iter()
@@ -2620,10 +2696,12 @@ impl ObjectCatalog {
         Self { entries }
     }
 
+    /// Returns all catalog entries in definition order.
     pub fn entries(&self) -> &[CatalogEntry] {
         &self.entries
     }
 
+    /// Looks up the base mesh for an object ID.
     pub fn get(&self, id: ObjectId) -> Option<&EditableMesh> {
         self.entries
             .iter()
@@ -2632,6 +2710,7 @@ impl ObjectCatalog {
             .as_ref()
     }
 
+    /// Mutably looks up the base mesh for an object ID.
     pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut EditableMesh> {
         self.entries
             .iter_mut()
@@ -2640,6 +2719,7 @@ impl ObjectCatalog {
             .as_mut()
     }
 
+    /// Looks up a named state mesh for an object ID.
     pub fn get_state(&self, id: ObjectId, key: &str) -> Option<&EditableMesh> {
         self.entries
             .iter()
@@ -2651,6 +2731,7 @@ impl ObjectCatalog {
             .as_ref()
     }
 
+    /// Looks up base or state-specific face metadata.
     pub fn metadata(&self, id: ObjectId, state_key: Option<&str>) -> Option<&FaceMetadata> {
         let entry = self
             .entries
@@ -2666,6 +2747,7 @@ impl ObjectCatalog {
         }
     }
 
+    /// Mutably looks up base or state-specific face metadata.
     pub fn metadata_mut(
         &mut self,
         id: ObjectId,
@@ -2685,6 +2767,7 @@ impl ObjectCatalog {
         }
     }
 
+    /// Resolves a condition to its configured custom state key.
     pub fn custom_state_key(&self, id: ObjectId, condition_key: &str) -> Option<&str> {
         let entry = self
             .entries
@@ -2701,6 +2784,7 @@ impl ObjectCatalog {
             .map(|pattern| pattern.state_key.as_str())
     }
 
+    /// Returns the variant configuration for an object ID.
     pub fn variant_config(&self, id: ObjectId) -> Option<&VariantConfig> {
         self.entries
             .iter()
@@ -2708,6 +2792,7 @@ impl ObjectCatalog {
             .map(|entry| &entry.variant_config)
     }
 
+    /// Returns the effective placement profile for an object.
     pub fn placement_profile(&self, id: ObjectId) -> Option<PlacementProfile> {
         let entry = self
             .entries
@@ -2724,6 +2809,7 @@ impl ObjectCatalog {
         )
     }
 
+    /// Validates and persists an object's placement profile override.
     pub fn set_placement_profile(
         &mut self,
         id: ObjectId,
@@ -2748,6 +2834,7 @@ impl ObjectCatalog {
         Ok(())
     }
 
+    /// Saves a mesh while preserving its existing base face metadata.
     pub fn save(&mut self, id: ObjectId, mesh: EditableMesh) -> Result<(), String> {
         let metadata = self
             .metadata(id, None)
@@ -2756,6 +2843,7 @@ impl ObjectCatalog {
         self.save_with_metadata(id, mesh, metadata)
     }
 
+    /// Replaces the in-memory mesh and validated metadata without writing files.
     pub fn replace_mesh(
         &mut self,
         id: ObjectId,
@@ -2775,6 +2863,7 @@ impl ObjectCatalog {
         Ok(())
     }
 
+    /// Persists a mesh and its validated metadata, then updates the catalog entry.
     pub fn save_with_metadata(
         &mut self,
         id: ObjectId,
@@ -2797,6 +2886,7 @@ impl ObjectCatalog {
     }
 }
 
+/// Validates and saves a mesh together with its CAD metadata sidecar.
 pub fn save_mesh_with_metadata(
     mesh_path: &Path,
     mesh: &EditableMesh,
@@ -3229,6 +3319,7 @@ fn append_mesh(
     Ok(())
 }
 
+/// Writes a validated triangle mesh to a GLB file.
 pub fn save_glb(path: &Path, mesh: &EditableMesh) -> Result<(), String> {
     if mesh.vertices.is_empty() || mesh.indices.is_empty() || mesh.indices.len() % 3 != 0 {
         return Err("cannot save an empty or invalid triangle mesh".to_string());

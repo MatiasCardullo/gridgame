@@ -8,6 +8,54 @@ pub(super) fn button(ctx: &FrameContext, rect: Rect, label: &str) -> bool {
     ui_button(rect, label, ctx.mouse, ctx.font_sm, ctx.button_colors).0
 }
 
+fn draw_checkbox(ctx: &FrameContext, rect: Rect, label: &str, checked: &mut bool) {
+    let box_size = 14.0;
+    let box_rect = Rect::new(rect.x, rect.y + 2.0, box_size, box_size);
+    draw_rectangle(
+        box_rect.x,
+        box_rect.y,
+        box_rect.w,
+        box_rect.h,
+        ctx.colors_rt.button_base,
+    );
+    draw_rectangle_lines(
+        box_rect.x,
+        box_rect.y,
+        box_rect.w,
+        box_rect.h,
+        1.0,
+        ctx.colors_rt.button_border,
+    );
+    if *checked {
+        draw_line(
+            box_rect.x + 3.0,
+            box_rect.y + 7.0,
+            box_rect.x + 6.0,
+            box_rect.y + 11.0,
+            2.0,
+            ctx.colors_rt.text_primary,
+        );
+        draw_line(
+            box_rect.x + 6.0,
+            box_rect.y + 11.0,
+            box_rect.x + 12.0,
+            box_rect.y + 3.0,
+            2.0,
+            ctx.colors_rt.text_primary,
+        );
+    }
+    draw_text(
+        label,
+        rect.x + box_size + 6.0,
+        rect.y + 14.0,
+        ctx.font_sm,
+        ctx.colors_rt.text_primary,
+    );
+    if rect.contains(ctx.mouse) && is_mouse_button_pressed(MouseButton::Left) {
+        *checked = !*checked;
+    }
+}
+
 pub(super) fn list_row_clicked(rect: Rect, mouse: Vec2) -> bool {
     rect.contains(mouse) && is_mouse_button_pressed(MouseButton::Left)
 }
@@ -568,9 +616,10 @@ fn draw_blueprint_rulers(
 }
 
 fn preview_window_openings(parameters: &BuildingParameters) -> Vec<FacadeOpening> {
-    let Ok(edges) = perimeter_edges(parameters) else {
+    let Ok(exterior_edges) = perimeter_edges(parameters) else {
         return Vec::new();
     };
+    let section_edges = blueprint_section_edges(parameters);
     match parameters.windows.mode {
         WindowMode::None => Vec::new(),
         WindowMode::Custom => parameters
@@ -579,19 +628,44 @@ fn preview_window_openings(parameters: &BuildingParameters) -> Vec<FacadeOpening
             .iter()
             .copied()
             .filter(|opening| {
-                edges.iter().any(|edge| {
+                section_edges.iter().any(|edge| {
                     edge.section_index == opening.section_index
                         && edge.edge_index == opening.edge_index
+                        && (exterior_edges.iter().any(|exterior| {
+                            exterior.section_index == edge.section_index
+                                && exterior.edge_index == edge.edge_index
+                        }) || roof_exposed_window_supported(
+                            parameters,
+                            opening.section_index,
+                            opening.edge_index,
+                            opening.floor,
+                            &section_edges,
+                        ))
                 })
             })
             .collect(),
         WindowMode::Regular => {
             let mut openings = Vec::new();
             let width = parameters.windows.width;
-            for edge in edges {
+            for edge in section_edges.iter().copied() {
+                let is_exterior = exterior_edges.iter().any(|exterior| {
+                    exterior.section_index == edge.section_index
+                        && exterior.edge_index == edge.edge_index
+                });
                 let offsets =
                     regular_window_offsets(edge.length, width, parameters.windows.spacing);
-                for floor in 0..parameters.floors {
+                for floor in 0..parameters.sections[edge.section_index].floors {
+                    if !is_exterior
+                        && !roof_exposed_window_supported(
+                            parameters,
+                            edge.section_index,
+                            edge.edge_index,
+                            floor,
+                            &section_edges,
+                        )
+                    {
+                        continue;
+                    }
                     for offset in offsets.iter().copied() {
                         let candidate = FacadeOpening {
                             section_index: edge.section_index,
@@ -628,6 +702,28 @@ fn preview_window_openings(parameters: &BuildingParameters) -> Vec<FacadeOpening
             openings
         }
     }
+}
+
+fn blueprint_section_edges(parameters: &BuildingParameters) -> Vec<PerimeterEdge> {
+    parameters
+        .sections
+        .iter()
+        .enumerate()
+        .flat_map(|(section_index, section)| {
+            let points = footprint_section_points(section);
+            (0..points.len()).map(move |edge_index| {
+                let start = Vec2::from_array(points[edge_index]);
+                let end = Vec2::from_array(points[(edge_index + 1) % points.len()]);
+                PerimeterEdge {
+                    section_index,
+                    edge_index,
+                    start: [start.x, start.y],
+                    end: [end.x, end.y],
+                    length: start.distance(end),
+                }
+            })
+        })
+        .collect()
 }
 
 fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneState) {
@@ -713,6 +809,9 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
         Vec::new()
     };
     for (index, section) in parameters.sections.iter().enumerate() {
+        if section.floors <= state.building_selected_floor {
+            continue;
+        }
         let points = footprint_section_points(section)
             .into_iter()
             .map(|point| mapping.to_screen(point))
@@ -748,10 +847,12 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
         let edge_records = parameters
             .doors
             .iter()
+            .filter(|opening| opening.floor == state.building_selected_floor)
             .map(|opening| (opening, Color::from_rgba(255, 185, 80, 255)))
             .chain(
                 window_markers
                     .iter()
+                    .filter(|opening| opening.floor == state.building_selected_floor)
                     .filter(|opening| opening.section_index == index)
                     .map(|opening| (opening, Color::from_rgba(110, 230, 245, 255))),
             );
@@ -813,8 +914,48 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
         if let Some(section_index) = section_index {
             snap_section_to_nearest_shared_edge(parameters, section_index, 14.0 / mapping.scale);
         }
+        let changed = match drag {
+            BlueprintDrag::Place { .. } | BlueprintDrag::PlaceAdjacent { .. } => true,
+            BlueprintDrag::Move {
+                section_index,
+                origin,
+                ..
+            } => parameters
+                .sections
+                .get(section_index)
+                .is_some_and(|section| {
+                    (section.x - origin[0]).abs() > 0.001 || (section.z - origin[1]).abs() > 0.001
+                }),
+            BlueprintDrag::Resize {
+                section_index,
+                width,
+                depth,
+                rotation_degrees,
+                center,
+                ..
+            } => parameters
+                .sections
+                .get(section_index)
+                .is_some_and(|section| {
+                    (section.width - width).abs() > 0.001
+                        || (section.depth - depth).abs() > 0.001
+                        || (section.rotation_degrees - rotation_degrees).abs() > 0.001
+                        || (section.x - center[0]).abs() > 0.001
+                        || (section.z - center[1]).abs() > 0.001
+                }),
+            BlueprintDrag::Rotate {
+                section_index,
+                rotation_degrees,
+                ..
+            } => parameters
+                .sections
+                .get(section_index)
+                .is_some_and(|section| (section.rotation_degrees - rotation_degrees).abs() > 0.001),
+        };
         state.building_blueprint_drag = None;
-        state.building_blueprint_view = None;
+        if changed && state.building_autozoom {
+            state.building_blueprint_view = None;
+        }
     }
 
     if canvas.contains(ctx.mouse) && is_mouse_button_pressed(MouseButton::Left) {
@@ -877,6 +1018,9 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
                     Ok((section_index, drag)) => {
                         state.building_blueprint_drag = Some(drag);
                         state.building_selected_section = Some(section_index);
+                        state.building_selected_floor = state
+                            .building_selected_floor
+                            .min(parameters.sections[section_index].floors.saturating_sub(1));
                         state.building_blueprint_view = Some(BlueprintView {
                             center: mapping.center,
                             scale: mapping.scale,
@@ -900,6 +1044,7 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
                 ctx.mouse,
                 14.0,
                 state.building_opening_tool,
+                state.building_selected_floor,
             ) {
                 add_blueprint_opening(state, edge);
             }
@@ -983,6 +1128,9 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
                         })
             {
                 state.building_selected_section = Some(index);
+                state.building_selected_floor = state
+                    .building_selected_floor
+                    .min(parameters.sections[index].floors.saturating_sub(1));
                 let section = &parameters.sections[index];
                 state.building_blueprint_drag = Some(BlueprintDrag::Move {
                     section_index: index,
@@ -1178,7 +1326,58 @@ fn try_add_blueprint_section(
     candidate.sections.push(section.clone());
     perimeter_edges(&candidate)?;
     parameters.sections.push(section);
+    clamp_window_settings_to_sections(parameters);
     Ok(parameters.sections.len() - 1)
+}
+
+fn clamp_window_settings_to_sections(parameters: &mut BuildingParameters) {
+    let maximum_width = maximum_window_width(parameters);
+    parameters.windows.width = parameters.windows.width.min(maximum_width);
+    parameters.windows.spacing = parameters
+        .windows
+        .spacing
+        .clamp(0.0, maximum_window_gap(parameters));
+    parameters.windows.sill = parameters
+        .windows
+        .sill
+        .clamp(0.0, (parameters.floor_height - 0.25).max(0.0));
+    parameters.windows.height = parameters.windows.height.clamp(
+        0.25,
+        (parameters.floor_height - parameters.windows.sill).max(0.25),
+    );
+
+    let edges = perimeter_edges(parameters).unwrap_or_default();
+    for (opening, is_window) in parameters
+        .windows
+        .custom
+        .iter_mut()
+        .map(|opening| (opening, true))
+        .chain(parameters.doors.iter_mut().map(|opening| (opening, false)))
+    {
+        let Some(section) = parameters.sections.get(opening.section_index) else {
+            continue;
+        };
+        let Some(edge) = edges.iter().find(|edge| {
+            edge.section_index == opening.section_index && edge.edge_index == opening.edge_index
+        }) else {
+            continue;
+        };
+        if opening.floor >= section.floors {
+            opening.floor = section.floors.saturating_sub(1);
+        }
+        if is_window {
+            opening.width = opening.width.min(section.width).min(edge.length);
+            opening.sill = opening
+                .sill
+                .clamp(0.0, (parameters.floor_height - 0.25).max(0.0));
+        }
+        opening.offset = opening
+            .offset
+            .clamp(0.0, (edge.length - opening.width).max(0.0));
+        opening.height = opening
+            .height
+            .clamp(0.25, (parameters.floor_height - opening.sill).max(0.25));
+    }
 }
 
 fn default_footprint_dimensions(shape: FootprintShape) -> (f32, f32) {
@@ -1455,6 +1654,8 @@ fn update_blueprint_drag(
     let layout_valid = perimeter_edges(parameters).is_ok();
     if !layout_valid && let Some(previous_section) = previous_section {
         parameters.sections[section_index] = previous_section;
+    } else {
+        clamp_window_settings_to_sections(parameters);
     }
     layout_valid
 }
@@ -1465,46 +1666,37 @@ fn nearest_blueprint_edge(
     point: Vec2,
     tolerance: f32,
     tool: OpeningTool,
+    floor: u8,
 ) -> Option<FacadeOpening> {
-    let (edge, along) = if tool == OpeningTool::Door {
-        nearest_blueprint_section_edge(parameters, mapping, point, tolerance)?
-    } else {
-        nearest_blueprint_perimeter_edge(parameters, mapping, point, tolerance)?
-    };
-    Some(FacadeOpening {
-        section_index: edge.section_index,
-        edge_index: edge.edge_index,
-        floor: 0,
-        offset: along * edge.length,
-        width: 1.0,
-        height: 1.2,
-        sill: 0.9,
-    })
-}
-
-fn nearest_blueprint_section_edge(
-    parameters: &BuildingParameters,
-    mapping: BlueprintMapping,
-    point: Vec2,
-    tolerance: f32,
-) -> Option<(PerimeterEdge, f32)> {
-    parameters
-        .sections
+    let exterior_edges = perimeter_edges(parameters).ok()?;
+    let all_edges = blueprint_section_edges(parameters);
+    let (edge, along) = all_edges
         .iter()
-        .enumerate()
-        .flat_map(|(section_index, section)| {
-            let points = footprint_section_points(section);
-            (0..points.len()).map(move |edge_index| {
-                let start = Vec2::from_array(points[edge_index]);
-                let end = Vec2::from_array(points[(edge_index + 1) % points.len()]);
-                PerimeterEdge {
-                    section_index,
-                    edge_index,
-                    start: [start.x, start.y],
-                    end: [end.x, end.y],
-                    length: start.distance(end),
-                }
-            })
+        .copied()
+        .filter(|edge| parameters.sections[edge.section_index].floors > floor)
+        .filter(|edge| match tool {
+            OpeningTool::Door => {
+                floor == 0
+                    || roof_access_door_supported(
+                        parameters,
+                        edge.section_index,
+                        edge.edge_index,
+                        floor,
+                    )
+            }
+            OpeningTool::Window => {
+                exterior_edges.iter().any(|exterior| {
+                    exterior.section_index == edge.section_index
+                        && exterior.edge_index == edge.edge_index
+                }) || roof_exposed_window_supported(
+                    parameters,
+                    edge.section_index,
+                    edge.edge_index,
+                    floor,
+                    &all_edges,
+                )
+            }
+            OpeningTool::None => false,
         })
         .filter_map(|edge| {
             let start = mapping.to_screen(edge.start);
@@ -1513,7 +1705,16 @@ fn nearest_blueprint_section_edge(
             (distance <= tolerance).then_some((distance, along, edge))
         })
         .min_by(|left, right| left.0.total_cmp(&right.0))
-        .map(|(_, along, edge)| (edge, along))
+        .map(|(_, along, edge)| (edge, along))?;
+    Some(FacadeOpening {
+        section_index: edge.section_index,
+        edge_index: edge.edge_index,
+        floor,
+        offset: along * edge.length,
+        width: 1.0,
+        height: 1.2,
+        sill: 0.9,
+    })
 }
 
 fn nearest_blueprint_perimeter_edge(
@@ -1564,60 +1765,38 @@ fn add_blueprint_opening(state: &mut CadSceneState, mut opening: FacadeOpening) 
     let Some(parameters) = state.building_parameters.as_mut() else {
         return;
     };
-    let perimeter = match perimeter_edges(parameters) {
-        Ok(edges) => edges,
-        Err(error) => {
-            state.error = Some(error);
-            return;
-        }
-    };
-    let edge = if state.building_opening_tool == OpeningTool::Door {
-        parameters
-            .sections
-            .iter()
-            .enumerate()
-            .flat_map(|(section_index, section)| {
-                let points = footprint_section_points(section);
-                (0..points.len()).map(move |edge_index| {
-                    let start = Vec2::from_array(points[edge_index]);
-                    let end = Vec2::from_array(points[(edge_index + 1) % points.len()]);
-                    PerimeterEdge {
-                        section_index,
-                        edge_index,
-                        start: [start.x, start.y],
-                        end: [end.x, end.y],
-                        length: start.distance(end),
-                    }
-                })
-            })
-            .find(|edge| {
-                edge.section_index == opening.section_index && edge.edge_index == opening.edge_index
-            })
-    } else {
-        perimeter
-            .iter()
-            .find(|edge| {
-                edge.section_index == opening.section_index && edge.edge_index == opening.edge_index
-            })
-            .copied()
-    };
+    if let Err(error) = perimeter_edges(parameters) {
+        state.error = Some(error);
+        return;
+    }
+    let edge = blueprint_section_edges(parameters)
+        .into_iter()
+        .find(|edge| {
+            edge.section_index == opening.section_index && edge.edge_index == opening.edge_index
+        });
     let Some(edge) = edge else {
         state.error = Some("Select a wall edge to place an opening".to_string());
         return;
     };
     let openings = if state.building_opening_tool == OpeningTool::Door {
         opening.width = 1.0;
-        opening.floor = 0;
-        opening.height = 2.2;
+        opening.floor = opening.floor.min(
+            parameters.sections[opening.section_index]
+                .floors
+                .saturating_sub(1),
+        );
+        opening.height = 2.2_f32.min(parameters.floor_height);
         opening.sill = 0.0;
         &mut parameters.doors
     } else {
-        opening.width = parameters.windows.width;
+        opening.width = parameters.windows.width.min(edge.length);
         opening.height = parameters.windows.height;
         opening.sill = parameters.windows.sill;
-        opening.floor = state
-            .building_selected_floor
-            .min(parameters.floors.saturating_sub(1));
+        opening.floor = state.building_selected_floor.min(
+            parameters.sections[edge.section_index]
+                .floors
+                .saturating_sub(1),
+        );
         if parameters.windows.mode != WindowMode::Custom {
             parameters.windows.mode = WindowMode::Custom;
         }
@@ -1659,7 +1838,9 @@ pub(super) fn handle_building_generator_keys(state: &mut CadSceneState) {
             .checked_sub(1)
             .map(|last| last.min(index));
         state.building_blueprint_drag = None;
-        state.building_blueprint_view = None;
+        if state.building_autozoom {
+            state.building_blueprint_view = None;
+        }
         state.error = None;
         return;
     }
@@ -1717,7 +1898,10 @@ pub(super) fn handle_building_generator_keys(state: &mut CadSceneState) {
             parameters.sections[index] = previous_section;
             state.error = Some(error);
         } else {
-            state.building_blueprint_view = None;
+            clamp_window_settings_to_sections(parameters);
+            if state.building_autozoom {
+                state.building_blueprint_view = None;
+            }
             state.error = None;
         }
     }
@@ -1760,7 +1944,9 @@ fn advance_to_windows_step(state: &mut CadSceneState) -> Result<(), String> {
         OpeningTool::None
     };
     state.building_blueprint_drag = None;
-    state.building_blueprint_view = None;
+    if state.building_autozoom {
+        state.building_blueprint_view = None;
+    }
     Ok(())
 }
 
@@ -1770,6 +1956,7 @@ fn return_to_footprint_step(
     pending_shape: &mut Option<FootprintShape>,
     drag: &mut Option<BlueprintDrag>,
     view: &mut Option<BlueprintView>,
+    autozoom: bool,
     asset_name_focused: &mut bool,
     asset_name_selected: &mut bool,
 ) {
@@ -1777,7 +1964,9 @@ fn return_to_footprint_step(
     *opening_tool = OpeningTool::None;
     *pending_shape = None;
     *drag = None;
-    *view = None;
+    if autozoom {
+        *view = None;
+    }
     *asset_name_focused = false;
     *asset_name_selected = false;
 }
@@ -1828,6 +2017,17 @@ fn draw_building_controls(
     let small_width = ((controls.w - 2.0 * gap) / 3.0).max(42.0);
     let four_action_columns = if controls.w >= 240.0 { 4 } else { 2 };
     let mut y = controls.y + 2.0;
+    let autozoom_was_enabled = state.building_autozoom;
+    draw_checkbox(
+        ctx,
+        Rect::new(controls.x, y, controls.w, 18.0),
+        "Autozoom after footprint edits",
+        &mut state.building_autozoom,
+    );
+    if !autozoom_was_enabled && state.building_autozoom {
+        state.building_blueprint_view = None;
+    }
+    y += 22.0;
     let footprint_step = state.building_generator_step == BuildingGeneratorStep::Footprint;
     if footprint_step {
         draw_text(
@@ -1862,16 +2062,20 @@ fn draw_building_controls(
         y += button_height + 6.0;
 
         draw_text(
-            "Building height and structure",
+            "Section floors and floor height",
             controls.x,
             y + 16.0,
             ctx.font_sm,
             WHITE,
         );
         y += 20.0;
+        let selected_section_index = state
+            .building_selected_section
+            .filter(|&index| index < parameters.sections.len())
+            .unwrap_or(0);
         for (index, (label, delta)) in [
-            ("Floor -", -1.0),
-            ("Floor +", 1.0),
+            ("Floors -", -1.0),
+            ("Floors +", 1.0),
             ("H (m) -", -0.25),
             ("H (m) +", 0.25),
         ]
@@ -1884,24 +2088,35 @@ fn draw_building_controls(
                 label,
             ) {
                 if index < 2 {
-                    parameters.floors = if delta < 0.0 {
-                        parameters.floors.saturating_sub(1).max(1)
+                    let section = &mut parameters.sections[selected_section_index];
+                    section.floors = if delta < 0.0 {
+                        section.floors.saturating_sub(1).max(1)
                     } else {
-                        parameters.floors.saturating_add(1).min(16)
+                        section.floors.saturating_add(1).min(16)
                     };
+                    let section_floors = section.floors;
+                    parameters.windows.custom.retain(|opening| {
+                        opening.section_index != selected_section_index
+                            || opening.floor < section_floors
+                    });
                     state.building_selected_floor =
-                        state.building_selected_floor.min(parameters.floors - 1);
+                        state.building_selected_floor.min(section.floors - 1);
                 } else {
                     parameters.floor_height = (parameters.floor_height + delta).clamp(1.0, 20.0);
+                    clamp_window_settings_to_sections(parameters);
                 }
             }
         }
         y += button_grid_height(4, four_action_columns, button_height, gap) + 4.0;
-        let total_height = parameters.floors as f32 * parameters.floor_height;
+        let section = &parameters.sections[selected_section_index];
+        let total_height = section.floors as f32 * parameters.floor_height;
         draw_text(
             &format!(
-                "{} floors x {:.2} m = {:.2} m total",
-                parameters.floors, parameters.floor_height, total_height
+                "Section {}: {} floors x {:.2} m = {:.2} m",
+                selected_section_index + 1,
+                section.floors,
+                parameters.floor_height,
+                total_height
             ),
             controls.x,
             y + 14.0,
@@ -1909,6 +2124,44 @@ fn draw_building_controls(
             ctx.colors_rt.text_secondary,
         );
         y += 20.0;
+        let highest_floor = parameters
+            .sections
+            .iter()
+            .map(|section| section.floors)
+            .max()
+            .unwrap_or(1)
+            .saturating_sub(1);
+        let floor_button_width = (controls.w - 8.0) / 3.0;
+        if button(
+            ctx,
+            Rect::new(controls.x, y, floor_button_width, button_height),
+            "Floor -",
+        ) {
+            state.building_selected_floor = state.building_selected_floor.saturating_sub(1);
+        }
+        draw_text(
+            &format!("Plan {}", state.building_selected_floor + 1),
+            controls.x + floor_button_width + 4.0,
+            y + 18.0,
+            ctx.font_sm,
+            ctx.colors_rt.text_primary,
+        );
+        if button(
+            ctx,
+            Rect::new(
+                controls.x + 2.0 * (floor_button_width + 4.0),
+                y,
+                floor_button_width,
+                button_height,
+            ),
+            "Floor +",
+        ) {
+            state.building_selected_floor = state
+                .building_selected_floor
+                .saturating_add(1)
+                .min(highest_floor);
+        }
+        y += button_height + 6.0;
         if button(
             ctx,
             Rect::new(controls.x, y, controls.w * 0.48, button_height),
@@ -1970,6 +2223,7 @@ fn draw_building_controls(
             &mut state.building_pending_shape,
             &mut state.building_blueprint_drag,
             &mut state.building_blueprint_view,
+            state.building_autozoom,
             &mut state.building_asset_name_focused,
             &mut state.building_asset_name_selected,
         );
@@ -2020,9 +2274,11 @@ fn draw_building_controls(
             label,
         ) {
             if index < 2 {
-                parameters.windows.spacing = (parameters.windows.spacing + delta).clamp(1.0, 10.0);
+                parameters.windows.spacing =
+                    (parameters.windows.spacing + delta).clamp(0.0, maximum_window_gap(parameters));
             } else {
-                parameters.windows.width = (parameters.windows.width + delta).clamp(0.25, 4.0);
+                parameters.windows.width = (parameters.windows.width + delta)
+                    .clamp(0.25, maximum_window_width(parameters));
             }
         }
     }
@@ -2056,9 +2312,15 @@ fn draw_building_controls(
             label,
         ) {
             if index < 2 {
-                parameters.windows.height = (parameters.windows.height + delta).clamp(0.25, 4.0);
+                parameters.windows.height = (parameters.windows.height + delta).clamp(
+                    0.25,
+                    (parameters.floor_height - parameters.windows.sill).max(0.25),
+                );
             } else {
-                parameters.windows.sill = (parameters.windows.sill + delta).clamp(0.0, 4.0);
+                parameters.windows.sill = (parameters.windows.sill + delta).clamp(
+                    0.0,
+                    (parameters.floor_height - parameters.windows.height).max(0.0),
+                );
             }
         }
     }
@@ -2069,8 +2331,13 @@ fn draw_building_controls(
         Rect::new(controls.x, y, controls.w * 0.42, button_height),
         &floor_label,
     ) {
-        state.building_selected_floor =
-            (state.building_selected_floor + 1) % parameters.floors.max(1);
+        let maximum_floors = parameters
+            .sections
+            .iter()
+            .map(|section| section.floors)
+            .max()
+            .unwrap_or(1);
+        state.building_selected_floor = (state.building_selected_floor + 1) % maximum_floors;
     }
     y += button_height + 6.0;
     draw_text(
@@ -2200,6 +2467,7 @@ mod tests {
             mapping.to_screen([2.0, 0.0]),
             1.0,
             OpeningTool::Door,
+            0,
         )
         .unwrap();
         let mut state = CadSceneState {
@@ -2216,7 +2484,10 @@ mod tests {
     #[test]
     fn custom_window_uses_selected_floor_and_configured_dimensions() {
         let mut parameters = BuildingParameters {
-            floors: 2,
+            sections: vec![FootprintSection {
+                floors: 2,
+                ..FootprintSection::default()
+            }],
             ..BuildingParameters::default()
         };
         parameters.windows.mode = WindowMode::Custom;
@@ -2250,6 +2521,77 @@ mod tests {
             preview_window_openings(state.building_parameters.as_ref().unwrap()),
             vec![window]
         );
+    }
+
+    #[test]
+    fn window_settings_are_clamped_to_section_width_and_floor_height() {
+        let mut parameters = BuildingParameters {
+            sections: vec![FootprintSection {
+                width: 2.5,
+                ..FootprintSection::default()
+            }],
+            floor_height: 3.2,
+            windows: crate::core::building_generator::WindowSettings {
+                mode: WindowMode::Custom,
+                spacing: 3.0,
+                width: 4.0,
+                height: 3.0,
+                sill: 0.9,
+                custom: vec![FacadeOpening {
+                    section_index: 0,
+                    edge_index: 0,
+                    floor: 0,
+                    offset: 0.0,
+                    width: 4.0,
+                    height: 3.0,
+                    sill: 0.9,
+                }],
+            },
+            ..BuildingParameters::default()
+        };
+        clamp_window_settings_to_sections(&mut parameters);
+        assert_eq!(parameters.windows.width, 2.5);
+        assert_eq!(parameters.windows.spacing, 1.25);
+        assert!((parameters.windows.height - 2.3).abs() < 0.001);
+        let opening = parameters.windows.custom[0];
+        assert_eq!(opening.width, 2.5);
+        assert!((opening.height - 2.3).abs() < 0.001);
+    }
+
+    #[test]
+    fn upper_floor_openings_target_the_taller_side_of_a_shared_edge() {
+        let parameters = BuildingParameters {
+            sections: vec![
+                FootprintSection::default(),
+                FootprintSection {
+                    x: 4.0,
+                    floors: 3,
+                    ..FootprintSection::default()
+                },
+            ],
+            ..BuildingParameters::default()
+        };
+        let mapping = BlueprintMapping {
+            center: Vec2::ZERO,
+            scale: 10.0,
+        };
+        let opening = nearest_blueprint_edge(
+            &parameters,
+            mapping,
+            mapping.to_screen([2.0, 0.0]),
+            1.0,
+            OpeningTool::Door,
+            1,
+        )
+        .unwrap();
+        assert_eq!(opening.section_index, 1);
+        assert_eq!(opening.floor, 1);
+        assert!(roof_access_door_supported(
+            &parameters,
+            opening.section_index,
+            opening.edge_index,
+            opening.floor,
+        ));
     }
 
     #[test]
@@ -2734,6 +3076,7 @@ mod tests {
             &mut state.building_pending_shape,
             &mut state.building_blueprint_drag,
             &mut state.building_blueprint_view,
+            true,
             &mut state.building_asset_name_focused,
             &mut state.building_asset_name_selected,
         );

@@ -64,6 +64,7 @@ pub struct FootprintSection {
     pub width: f32,
     pub depth: f32,
     pub rotation_degrees: f32,
+    pub floors: u8,
 }
 
 impl Default for FootprintSection {
@@ -75,6 +76,7 @@ impl Default for FootprintSection {
             width: 4.0,
             depth: 4.0,
             rotation_degrees: 0.0,
+            floors: 1,
         }
     }
 }
@@ -118,7 +120,6 @@ impl Default for WindowSettings {
 #[serde(default)]
 pub struct BuildingParameters {
     pub sections: Vec<FootprintSection>,
-    pub floors: u8,
     pub floor_height: f32,
     pub columns: ColumnStyle,
     pub roof: RoofType,
@@ -130,7 +131,6 @@ impl Default for BuildingParameters {
     fn default() -> Self {
         Self {
             sections: vec![FootprintSection::default()],
-            floors: 1,
             floor_height: 3.2,
             columns: ColumnStyle::None,
             roof: RoofType::Flat,
@@ -147,6 +147,84 @@ pub struct PerimeterEdge {
     pub start: [f32; 2],
     pub end: [f32; 2],
     pub length: f32,
+}
+
+pub fn maximum_window_width(parameters: &BuildingParameters) -> f32 {
+    parameters
+        .sections
+        .iter()
+        .map(|section| section.width)
+        .fold(f32::INFINITY, f32::min)
+}
+
+pub fn maximum_window_gap(parameters: &BuildingParameters) -> f32 {
+    maximum_window_width(parameters) * 0.5
+}
+
+pub fn roof_access_door_supported(
+    parameters: &BuildingParameters,
+    section_index: usize,
+    edge_index: usize,
+    floor: u8,
+) -> bool {
+    if parameters.roof != RoofType::Flat
+        || parameters
+            .sections
+            .get(section_index)
+            .is_none_or(|section| section.floors <= floor)
+    {
+        return false;
+    }
+    let edges = all_section_edges(parameters);
+    let Some(edge) = edges
+        .iter()
+        .find(|edge| edge.section_index == section_index && edge.edge_index == edge_index)
+    else {
+        return false;
+    };
+    edges.iter().any(|neighbor| {
+        neighbor.section_index != section_index
+            && same_edge(
+                Vec2::from_array(edge.start),
+                Vec2::from_array(edge.end),
+                Vec2::from_array(neighbor.start),
+                Vec2::from_array(neighbor.end),
+            )
+            && parameters.sections[neighbor.section_index].floors == floor
+    })
+}
+
+pub fn roof_exposed_window_supported(
+    parameters: &BuildingParameters,
+    section_index: usize,
+    edge_index: usize,
+    floor: u8,
+    edges: &[PerimeterEdge],
+) -> bool {
+    if parameters.roof != RoofType::Flat
+        || parameters
+            .sections
+            .get(section_index)
+            .is_none_or(|section| section.floors <= floor)
+    {
+        return false;
+    }
+    let Some(edge) = edges
+        .iter()
+        .find(|edge| edge.section_index == section_index && edge.edge_index == edge_index)
+    else {
+        return false;
+    };
+    edges.iter().any(|neighbor| {
+        neighbor.section_index != section_index
+            && parameters.sections[neighbor.section_index].floors <= floor
+            && same_edge(
+                Vec2::from_array(edge.start),
+                Vec2::from_array(edge.end),
+                Vec2::from_array(neighbor.start),
+                Vec2::from_array(neighbor.end),
+            )
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -250,9 +328,6 @@ fn validate_building_parameters_internal(
             "A building needs between 1 and {MAX_SECTIONS} footprint sections"
         ));
     }
-    if !(1..=MAX_FLOORS).contains(&parameters.floors) {
-        return Err(format!("Floor count must be between 1 and {MAX_FLOORS}"));
-    }
     validate_dimension(parameters.floor_height, "Floor height")?;
     if parameters.floor_height < 1.0 {
         return Err("Floor height must be at least 1".to_string());
@@ -272,17 +347,31 @@ fn validate_building_parameters_internal(
         }
         validate_footprint_dimension(section.width, "Footprint width")?;
         validate_footprint_dimension(section.depth, "Footprint depth")?;
+        if !(1..=MAX_FLOORS).contains(&section.floors) {
+            return Err(format!(
+                "Floor count for section {} must be between 1 and {MAX_FLOORS}",
+                index + 1
+            ));
+        }
     }
 
-    validate_dimension(parameters.windows.spacing, "Window spacing")?;
-    validate_dimension(parameters.windows.width, "Window width")?;
+    if !parameters.windows.spacing.is_finite()
+        || parameters.windows.spacing < 0.0
+        || parameters.windows.spacing > maximum_window_gap(parameters)
+    {
+        return Err("Window gap must be between 0 and half the section width".to_string());
+    }
+    if !parameters.windows.width.is_finite()
+        || parameters.windows.width <= 0.0
+        || parameters.windows.width > maximum_window_width(parameters)
+    {
+        return Err("Window width must be greater than 0 and no wider than a section".to_string());
+    }
     validate_dimension(parameters.windows.height, "Window height")?;
     if !parameters.windows.sill.is_finite() || parameters.windows.sill < 0.0 {
         return Err("Window sill height must be finite and non-negative".to_string());
     }
-    if parameters.windows.mode != WindowMode::None
-        && parameters.windows.sill + parameters.windows.height > parameters.floor_height
-    {
+    if parameters.windows.sill + parameters.windows.height > parameters.floor_height {
         return Err("Window dimensions do not fit within the selected floor".to_string());
     }
 
@@ -292,16 +381,32 @@ fn validate_building_parameters_internal(
         validate_door_coverage(parameters, &edges)?;
     }
     let regular_window_count = if parameters.windows.mode == WindowMode::Regular {
-        edges
+        all_edges
             .iter()
             .map(|edge| {
-                regular_window_offsets(
+                let offset_count = regular_window_offsets(
                     edge.length,
                     parameters.windows.width,
                     parameters.windows.spacing,
                 )
-                .len()
-                    * parameters.floors as usize
+                .len();
+                let is_exterior = edges.iter().any(|exterior| {
+                    exterior.section_index == edge.section_index
+                        && exterior.edge_index == edge.edge_index
+                });
+                (0..parameters.sections[edge.section_index].floors)
+                    .filter(|&floor| {
+                        is_exterior
+                            || roof_exposed_window_supported(
+                                parameters,
+                                edge.section_index,
+                                edge.edge_index,
+                                floor,
+                                &all_edges,
+                            )
+                    })
+                    .count()
+                    * offset_count
             })
             .sum::<usize>()
     } else {
@@ -318,23 +423,51 @@ fn validate_building_parameters_internal(
             "Building designs are limited to {MAX_GENERATED_OPENINGS} total windows and doors"
         ));
     }
-    for (opening, opening_edges) in parameters
+    for (opening, opening_edges, is_window) in parameters
         .doors
         .iter()
-        .map(|opening| (opening, all_edges.as_slice()))
+        .map(|opening| (opening, all_edges.as_slice(), false))
         .chain(
             parameters
                 .windows
                 .custom
                 .iter()
-                .map(|opening| (opening, edges.as_slice())),
+                .map(|opening| (opening, all_edges.as_slice(), true)),
         )
     {
-        if opening.floor >= parameters.floors {
+        let section = parameters
+            .sections
+            .get(opening.section_index)
+            .ok_or_else(|| {
+                format!(
+                    "Opening refers to missing section {}",
+                    opening.section_index + 1
+                )
+            })?;
+        if opening.floor >= section.floors {
             return Err(format!(
-                "Opening floor {} is outside the building's floor count",
-                opening.floor + 1
+                "Opening floor {} is outside section {}'s floor count",
+                opening.floor + 1,
+                opening.section_index + 1
             ));
+        }
+        let is_exterior_edge = edges.iter().any(|perimeter_edge| {
+            perimeter_edge.section_index == opening.section_index
+                && perimeter_edge.edge_index == opening.edge_index
+        });
+        if is_window
+            && !is_exterior_edge
+            && !roof_exposed_window_supported(
+                parameters,
+                opening.section_index,
+                opening.edge_index,
+                opening.floor,
+                &all_edges,
+            )
+        {
+            return Err(
+                "Windows on connected walls must be above the neighboring flat roof".to_string(),
+            );
         }
         if !opening.offset.is_finite()
             || opening.offset < 0.0
@@ -343,7 +476,14 @@ fn validate_building_parameters_internal(
         {
             return Err("Opening offsets and sill heights must be finite and non-negative".into());
         }
-        validate_dimension(opening.width, "Opening width")?;
+        if is_window {
+            validate_footprint_dimension(opening.width, "Window width")?;
+            if opening.width > section.width {
+                return Err("Window width cannot exceed its section width".to_string());
+            }
+        } else {
+            validate_dimension(opening.width, "Opening width")?;
+        }
         validate_dimension(opening.height, "Opening height")?;
         if opening.sill + opening.height > parameters.floor_height {
             return Err("Opening height does not fit within its floor".to_string());
@@ -365,8 +505,15 @@ fn validate_building_parameters_internal(
         }
     }
     for door in &parameters.doors {
-        if door.floor != 0 {
-            return Err("Doors can only be placed on the ground floor".to_string());
+        if door.floor != 0
+            && !roof_access_door_supported(
+                parameters,
+                door.section_index,
+                door.edge_index,
+                door.floor,
+            )
+        {
+            return Err("Upper-floor doors must open onto an adjoining flat roof".to_string());
         }
     }
     if parameters.windows.custom.len() > 256 || parameters.doors.len() > 64 {
@@ -592,6 +739,11 @@ pub fn footprint_section_points(section: &FootprintSection) -> Vec<[f32; 2]> {
 
 pub fn generate_building(parameters: &BuildingParameters) -> Result<GeneratedBuilding, String> {
     validate_building_parameters(parameters)?;
+    let section_heights = parameters
+        .sections
+        .iter()
+        .map(|section| section.floors as f32 * parameters.floor_height)
+        .collect::<Vec<_>>();
     let mut wall_groups = Vec::<(PerimeterEdge, Vec<PerimeterEdge>)>::new();
     for edge in all_section_edges(parameters) {
         if let Some((_, owners)) = wall_groups.iter_mut().find(|(first, _)| {
@@ -607,7 +759,6 @@ pub fn generate_building(parameters: &BuildingParameters) -> Result<GeneratedBui
             wall_groups.push((edge, vec![edge]));
         }
     }
-    let wall_height = parameters.floors as f32 * parameters.floor_height;
     let mut builder = MeshBuilder::default();
 
     for (section_index, section) in parameters.sections.iter().enumerate() {
@@ -616,26 +767,35 @@ pub fn generate_building(parameters: &BuildingParameters) -> Result<GeneratedBui
         add_horizontal_polygon(&mut builder, &points, 0.0, WALL_COLOR);
 
         builder.set_group(&format!("Section {} Roof", section_index + 1));
-        add_roof(&mut builder, section, &points, wall_height, parameters.roof);
+        add_roof(
+            &mut builder,
+            section,
+            &points,
+            section_heights[section_index],
+            parameters.roof,
+        );
     }
 
-    let mut edge_vertices = BTreeMap::<PointKey, Vec3>::new();
+    let mut edge_vertices = BTreeMap::<PointKey, (Vec3, f32)>::new();
     for (edge, owners) in wall_groups {
         let is_exterior = owners.len() == 1;
         if is_exterior {
-            edge_vertices.insert(
-                point_key(Vec2::from_array(edge.start)),
-                Vec3::new(edge.start[0], 0.0, edge.start[1]),
-            );
-            edge_vertices.insert(
-                point_key(Vec2::from_array(edge.end)),
-                Vec3::new(edge.end[0], 0.0, edge.end[1]),
-            );
+            for point in [edge.start, edge.end] {
+                let key = point_key(Vec2::from_array(point));
+                let vertex = Vec3::new(point[0], 0.0, point[1]);
+                let height = section_heights[edge.section_index];
+                edge_vertices
+                    .entry(key)
+                    .and_modify(|(_, existing_height)| {
+                        *existing_height = existing_height.max(height)
+                    })
+                    .or_insert((vertex, height));
+            }
         }
         let mut openings = if is_exterior {
             openings_for_edge(parameters, &edge)
         } else {
-            interior_door_openings(parameters, &edge, &owners)
+            interior_openings(parameters, &edge, &owners)
         };
         openings.sort_by(|a, b| a.start.total_cmp(&b.start));
         validate_opening_overlaps(&openings)?;
@@ -644,11 +804,13 @@ pub fn generate_building(parameters: &BuildingParameters) -> Result<GeneratedBui
         } else {
             builder.set_group("Interior Walls");
         }
+        let wall_height = owners
+            .iter()
+            .map(|owner| section_heights[owner.section_index])
+            .fold(0.0, f32::max);
         add_wall(&mut builder, &edge, wall_height, &openings);
-        if is_exterior {
-            for opening in openings.iter().filter(|opening| opening.window) {
-                add_window_pane(&mut builder, &edge, opening);
-            }
+        for opening in openings.iter().filter(|opening| opening.window) {
+            add_window_pane(&mut builder, &edge, opening);
         }
     }
 
@@ -657,8 +819,8 @@ pub fn generate_building(parameters: &BuildingParameters) -> Result<GeneratedBui
         ColumnStyle::None => {}
         ColumnStyle::Square | ColumnStyle::Round => {
             let width = 0.28_f32.min(parameters.floor_height * 0.2);
-            for point in edge_vertices.values() {
-                add_column(&mut builder, *point, wall_height, width, parameters.columns);
+            for (point, height) in edge_vertices.values() {
+                add_column(&mut builder, *point, *height, width, parameters.columns);
             }
         }
     }
@@ -941,6 +1103,86 @@ fn collinear_overlap_length(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> f32 {
     (a1.max(a0).min(c1.max(c0)) - a1.min(a0).max(c1.min(c0))).max(0.0)
 }
 
+fn interior_openings(
+    parameters: &BuildingParameters,
+    wall: &PerimeterEdge,
+    owners: &[PerimeterEdge],
+) -> Vec<Opening> {
+    let mut openings = interior_door_openings(parameters, wall, owners);
+    let all_edges = all_section_edges(parameters);
+    for owner in owners {
+        let Some(section) = parameters.sections.get(owner.section_index) else {
+            continue;
+        };
+        let candidates = match parameters.windows.mode {
+            WindowMode::None => Vec::new(),
+            WindowMode::Regular => regular_window_offsets(
+                owner.length,
+                parameters.windows.width,
+                parameters.windows.spacing,
+            )
+            .into_iter()
+            .flat_map(|offset| {
+                (0..section.floors).map(move |floor| FacadeOpening {
+                    section_index: owner.section_index,
+                    edge_index: owner.edge_index,
+                    floor,
+                    offset,
+                    width: parameters.windows.width,
+                    height: parameters.windows.height,
+                    sill: parameters.windows.sill,
+                })
+            })
+            .collect(),
+            WindowMode::Custom => parameters
+                .windows
+                .custom
+                .iter()
+                .copied()
+                .filter(|opening| {
+                    opening.section_index == owner.section_index
+                        && opening.edge_index == owner.edge_index
+                })
+                .collect(),
+        };
+        for candidate in candidates {
+            if !roof_exposed_window_supported(
+                parameters,
+                candidate.section_index,
+                candidate.edge_index,
+                candidate.floor,
+                &all_edges,
+            ) {
+                continue;
+            }
+            let same_direction = Vec2::from_array(owner.start)
+                .distance(Vec2::from_array(wall.start))
+                <= EDGE_EPSILON;
+            let offset = if same_direction {
+                candidate.offset
+            } else {
+                wall.length - candidate.offset - candidate.width
+            };
+            let opening = Opening {
+                start: offset,
+                end: offset + candidate.width,
+                bottom: candidate.floor as f32 * parameters.floor_height + candidate.sill,
+                top: candidate.floor as f32 * parameters.floor_height
+                    + candidate.sill
+                    + candidate.height,
+                window: true,
+            };
+            if !openings
+                .iter()
+                .any(|existing| openings_overlap(existing, &opening))
+            {
+                openings.push(opening);
+            }
+        }
+    }
+    openings
+}
+
 fn openings_for_edge(parameters: &BuildingParameters, edge: &PerimeterEdge) -> Vec<Opening> {
     let mut openings = parameters
         .doors
@@ -980,7 +1222,7 @@ fn openings_for_edge(parameters: &BuildingParameters, edge: &PerimeterEdge) -> V
         WindowMode::Regular => {
             let width = parameters.windows.width;
             let offsets = regular_window_offsets(edge.length, width, parameters.windows.spacing);
-            for floor in 0..parameters.floors {
+            for floor in 0..parameters.sections[edge.section_index].floors {
                 for offset in offsets.iter().copied() {
                     let candidate = Opening {
                         start: offset,
@@ -1563,7 +1805,10 @@ mod tests {
     #[test]
     fn generated_mesh_preserves_roof_opening_and_column_choices() {
         let mut parameters = BuildingParameters {
-            floors: 2,
+            sections: vec![FootprintSection {
+                floors: 2,
+                ..FootprintSection::default()
+            }],
             roof: RoofType::Gable,
             columns: ColumnStyle::Round,
             windows: WindowSettings {
@@ -1657,7 +1902,10 @@ mod tests {
     #[test]
     fn regular_windows_repeat_across_each_floor() {
         let mut parameters = BuildingParameters {
-            floors: 16,
+            sections: vec![FootprintSection {
+                floors: 16,
+                ..FootprintSection::default()
+            }],
             ..BuildingParameters::default()
         };
         add_doors_for_uncovered_sections(&mut parameters);
@@ -1671,6 +1919,194 @@ mod tests {
             .faces
             .len();
         assert_eq!(window_faces, 16 * 4 * 2 - 2);
+    }
+
+    #[test]
+    fn regular_windows_use_each_sections_own_floor_count() {
+        let parameters = BuildingParameters {
+            sections: vec![
+                FootprintSection::default(),
+                FootprintSection {
+                    x: 4.0,
+                    floors: 3,
+                    ..FootprintSection::default()
+                },
+            ],
+            ..BuildingParameters::default()
+        };
+        let edges = perimeter_edges(&parameters).unwrap();
+        let first_section_edge = edges.iter().find(|edge| edge.section_index == 0).unwrap();
+        let taller_section_edge = edges.iter().find(|edge| edge.section_index == 1).unwrap();
+        assert_eq!(
+            openings_for_edge(&parameters, first_section_edge)
+                .iter()
+                .filter(|opening| opening.window)
+                .count(),
+            1
+        );
+        assert_eq!(
+            openings_for_edge(&parameters, taller_section_edge)
+                .iter()
+                .filter(|opening| opening.window)
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn custom_windows_cannot_exceed_their_sections_floor_count() {
+        let mut parameters = BuildingParameters {
+            sections: vec![FootprintSection {
+                floors: 2,
+                ..FootprintSection::default()
+            }],
+            windows: WindowSettings {
+                mode: WindowMode::Custom,
+                custom: vec![FacadeOpening {
+                    section_index: 0,
+                    edge_index: 0,
+                    floor: 1,
+                    offset: 1.0,
+                    width: 1.0,
+                    height: 1.2,
+                    sill: 0.9,
+                }],
+                ..WindowSettings::default()
+            },
+            ..BuildingParameters::default()
+        };
+        assert!(validate_building_draft_parameters(&parameters).is_ok());
+        parameters.sections[0].floors = 1;
+        assert!(validate_building_draft_parameters(&parameters).is_err());
+    }
+
+    #[test]
+    fn taller_section_gets_windows_above_an_adjoining_flat_roof() {
+        let parameters = BuildingParameters {
+            sections: vec![
+                FootprintSection::default(),
+                FootprintSection {
+                    x: 4.0,
+                    floors: 3,
+                    ..FootprintSection::default()
+                },
+            ],
+            ..BuildingParameters::default()
+        };
+        let edges = all_section_edges(&parameters);
+        let shared_edges = edges
+            .iter()
+            .enumerate()
+            .find_map(|(index, edge)| {
+                edges[index + 1..]
+                    .iter()
+                    .find(|other| {
+                        other.section_index != edge.section_index
+                            && same_edge(
+                                Vec2::from_array(edge.start),
+                                Vec2::from_array(edge.end),
+                                Vec2::from_array(other.start),
+                                Vec2::from_array(other.end),
+                            )
+                    })
+                    .map(|other| vec![*edge, *other])
+            })
+            .unwrap();
+        let openings = interior_openings(&parameters, &shared_edges[0], &shared_edges);
+        let windows = openings
+            .iter()
+            .filter(|opening| opening.window)
+            .collect::<Vec<_>>();
+        assert_eq!(windows.len(), 2);
+        assert!(
+            windows
+                .iter()
+                .all(|opening| opening.bottom >= parameters.floor_height)
+        );
+
+        let upper_edge = shared_edges
+            .iter()
+            .find(|edge| edge.section_index == 1)
+            .unwrap();
+        assert!(roof_access_door_supported(
+            &parameters,
+            upper_edge.section_index,
+            upper_edge.edge_index,
+            1
+        ));
+        assert!(!roof_access_door_supported(
+            &parameters,
+            upper_edge.section_index,
+            upper_edge.edge_index,
+            0
+        ));
+    }
+
+    #[test]
+    fn upper_floor_door_can_open_onto_an_adjoining_flat_roof() {
+        let mut parameters = BuildingParameters {
+            sections: vec![
+                FootprintSection::default(),
+                FootprintSection {
+                    x: 4.0,
+                    floors: 2,
+                    ..FootprintSection::default()
+                },
+            ],
+            ..BuildingParameters::default()
+        };
+        add_doors_for_uncovered_sections(&mut parameters);
+        let upper_edge = all_section_edges(&parameters)
+            .into_iter()
+            .find(|edge| {
+                edge.section_index == 1
+                    && roof_access_door_supported(
+                        &parameters,
+                        edge.section_index,
+                        edge.edge_index,
+                        1,
+                    )
+            })
+            .unwrap();
+        parameters.doors.push(FacadeOpening {
+            section_index: upper_edge.section_index,
+            edge_index: upper_edge.edge_index,
+            floor: 1,
+            offset: 1.0,
+            width: 1.0,
+            height: 2.2,
+            sill: 0.0,
+        });
+        assert!(validate_building_parameters(&parameters).is_ok());
+        parameters.roof = RoofType::Gable;
+        assert!(validate_building_parameters(&parameters).is_err());
+    }
+
+    #[test]
+    fn window_dimensions_follow_floor_height_and_section_width_limits() {
+        let mut parameters = BuildingParameters {
+            windows: WindowSettings {
+                mode: WindowMode::None,
+                spacing: 0.0,
+                width: 4.0,
+                ..WindowSettings::default()
+            },
+            ..BuildingParameters::default()
+        };
+        assert!(validate_building_draft_parameters(&parameters).is_ok());
+
+        parameters.windows.spacing = 2.01;
+        assert!(validate_building_draft_parameters(&parameters).is_err());
+        parameters.windows.spacing = 0.0;
+        parameters.windows.width = 4.01;
+        assert!(validate_building_draft_parameters(&parameters).is_err());
+
+        parameters.windows.width = 1.0;
+        parameters.windows.mode = WindowMode::Regular;
+        parameters.windows.height = parameters.floor_height;
+        assert!(validate_building_draft_parameters(&parameters).is_err());
+        parameters.windows.sill = 0.0;
+        assert!(validate_building_draft_parameters(&parameters).is_ok());
     }
 
     #[test]

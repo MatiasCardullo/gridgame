@@ -6,7 +6,8 @@ use crate::core::api::{ApiBuildingKind, ApiCommand, ApiReply};
 use crate::core::building_generator::{
     BuildingParameters, ColumnStyle, FacadeOpening, FootprintSection, FootprintShape,
     PerimeterEdge, RoofType, WindowMode, footprint_section_points, generate_building,
-    load_generator_settings, perimeter_edges, regular_window_offsets,
+    load_generator_settings, maximum_window_gap, maximum_window_width, perimeter_edges,
+    regular_window_offsets, roof_access_door_supported, roof_exposed_window_supported,
     save_generated_building_asset, save_generator_settings, validate_building_door_coverage,
 };
 use crate::core::object_assets::{
@@ -359,6 +360,7 @@ pub struct CadSceneState {
     building_pending_shape: Option<FootprintShape>,
     building_blueprint_drag: Option<BlueprintDrag>,
     building_blueprint_view: Option<BlueprintView>,
+    building_autozoom: bool,
     building_opening_tool: OpeningTool,
     building_selected_floor: u8,
     building_asset_name: String,
@@ -441,6 +443,7 @@ impl Default for CadSceneState {
             building_pending_shape: None,
             building_blueprint_drag: None,
             building_blueprint_view: None,
+            building_autozoom: true,
             building_opening_tool: OpeningTool::None,
             building_selected_floor: 0,
             building_asset_name: "custom_building".to_string(),

@@ -1080,16 +1080,6 @@ fn validate_section_layout(sections: &[FootprintSection]) -> Result<(), String> 
             if same_shape {
                 return Err("Footprint sections cannot occupy the same space".to_string());
             }
-            let shares_boundary = (0..left.len()).any(|left_edge| {
-                (0..right.len()).any(|right_edge| {
-                    segments_share_boundary(
-                        left[left_edge],
-                        left[(left_edge + 1) % left.len()],
-                        right[right_edge],
-                        right[(right_edge + 1) % right.len()],
-                    )
-                })
-            });
             for point in left {
                 if point_strictly_inside(*point, right) {
                     return Err("Footprint sections cannot overlap".to_string());
@@ -1109,14 +1099,32 @@ fn validate_section_layout(sections: &[FootprintSection]) -> Result<(), String> 
                     if segments_properly_intersect(a, b, c, d) {
                         return Err("Footprint sections cannot overlap or cross".to_string());
                     }
-                    if !shares_boundary
-                        && !segments_are_collinear(a, b, c, d)
-                        && (point_on_segment_interior(a, c, d)
-                            || point_on_segment_interior(b, c, d)
-                            || point_on_segment_interior(c, a, b)
-                            || point_on_segment_interior(d, a, b))
-                    {
-                        return Err("Footprint sections cannot meet at T-junctions".to_string());
+                    let contacts = [(a, c, d), (b, c, d), (c, a, b), (d, a, b)];
+                    for (point, edge_start, edge_end) in contacts {
+                        if !point_on_segment(point, edge_start, edge_end) {
+                            continue;
+                        }
+                        let lies_on_shared_boundary = (0..left.len()).any(|shared_left_edge| {
+                            (0..right.len()).any(|shared_right_edge| {
+                                let shared_left_start = left[shared_left_edge];
+                                let shared_left_end = left[(shared_left_edge + 1) % left.len()];
+                                let shared_right_start = right[shared_right_edge];
+                                let shared_right_end = right[(shared_right_edge + 1) % right.len()];
+                                segments_share_boundary(
+                                    shared_left_start,
+                                    shared_left_end,
+                                    shared_right_start,
+                                    shared_right_end,
+                                ) && point_on_segment(point, shared_left_start, shared_left_end)
+                                    && point_on_segment(point, shared_right_start, shared_right_end)
+                            })
+                        });
+                        if !lies_on_shared_boundary {
+                            return Err(
+                                "Footprint sections cannot intersect outside a shared edge"
+                                    .to_string(),
+                            );
+                        }
                     }
                 }
             }
@@ -1152,12 +1160,6 @@ fn point_on_segment(point: Vec2, start: Vec2, end: Vec2) -> bool {
     segment.perp_dot(relative).abs() <= tolerance
         && relative.dot(segment) >= -tolerance
         && relative.dot(segment) <= segment.length_squared() + tolerance
-}
-
-fn point_on_segment_interior(point: Vec2, start: Vec2, end: Vec2) -> bool {
-    point_on_segment(point, start, end)
-        && point.distance(start) > EDGE_EPSILON
-        && point.distance(end) > EDGE_EPSILON
 }
 
 fn segments_properly_intersect(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {

@@ -9,6 +9,9 @@ fn legacy_square_footprints_load_as_rectangles() {
 fn add_doors_for_uncovered_sections(parameters: &mut BuildingParameters) {
     let edges = perimeter_edges(parameters).unwrap();
     for section_index in 0..parameters.sections.len() {
+        if parameters.sections[section_index].start_floor != 0 {
+            continue;
+        }
         if parameters
             .doors
             .iter()
@@ -170,6 +173,26 @@ fn generator_settings_can_be_saved_before_all_sections_have_doors() {
 }
 
 #[test]
+fn legacy_building_settings_apply_global_styles_to_sections() {
+    let directory =
+        std::env::temp_dir().join(format!("gridgame-building-legacy-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let mesh_path = directory.join("legacy.glb");
+    fs::write(
+        generator_settings_path(&mesh_path),
+        r#"{"sections":[{"shape":"rectangle"}],"floor_height":3.2,"columns":"round","roof":"gable"}"#,
+    )
+    .unwrap();
+
+    let settings = load_generator_settings(&mesh_path).unwrap().unwrap();
+    assert_eq!(settings.sections[0].columns, ColumnStyle::Round);
+    assert_eq!(settings.sections[0].roof, RoofType::Gable);
+
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn adjacent_matching_edges_are_removed_from_the_perimeter() {
     let parameters = BuildingParameters {
         sections: vec![
@@ -259,6 +282,22 @@ fn a_triangle_can_join_a_rectangle_along_only_part_of_its_edge() {
 
     assert!(validate_section_layout(&parameters.sections).is_ok());
     assert_eq!(perimeter_edges(&parameters).unwrap().len(), 7);
+}
+
+#[test]
+fn sections_may_touch_at_a_point_without_sharing_an_edge() {
+    let sections = vec![
+        FootprintSection::default(),
+        FootprintSection {
+            x: 3.0,
+            z: 3.0,
+            width: 2.0,
+            depth: 2.0,
+            ..FootprintSection::default()
+        },
+    ];
+
+    assert!(validate_section_layout(&sections).is_ok());
 }
 
 #[test]
@@ -369,10 +408,10 @@ fn generated_mesh_preserves_roof_opening_and_column_choices() {
     let mut parameters = BuildingParameters {
         sections: vec![FootprintSection {
             floors: 2,
+            roof: RoofType::Gable,
+            columns: ColumnStyle::Round,
             ..FootprintSection::default()
         }],
-        roof: RoofType::Gable,
-        columns: ColumnStyle::Round,
         windows: WindowSettings {
             mode: WindowMode::None,
             ..WindowSettings::default()
@@ -635,8 +674,106 @@ fn upper_floor_door_can_open_onto_an_adjoining_flat_roof() {
         sill: 0.0,
     });
     assert!(validate_building_parameters(&parameters).is_ok());
-    parameters.roof = RoofType::Gable;
+    parameters.sections[0].roof = RoofType::Gable;
     assert!(validate_building_parameters(&parameters).is_err());
+}
+
+#[test]
+fn vertically_separated_sections_can_share_a_footprint() {
+    let mut parameters = BuildingParameters {
+        sections: vec![
+            FootprintSection {
+                width: 8.0,
+                depth: 8.0,
+                floors: 2,
+                ..FootprintSection::default()
+            },
+            FootprintSection {
+                width: 4.0,
+                depth: 4.0,
+                start_floor: 2,
+                floors: 2,
+                columns: ColumnStyle::Round,
+                roof: RoofType::Hip,
+                ..FootprintSection::default()
+            },
+        ],
+        windows: WindowSettings {
+            mode: WindowMode::None,
+            ..WindowSettings::default()
+        },
+        ..BuildingParameters::default()
+    };
+    add_doors_for_uncovered_sections(&mut parameters);
+
+    assert!(validate_building_parameters(&parameters).is_ok());
+    let generated = generate_building(&parameters).unwrap();
+    let lower_roof = generated
+        .metadata
+        .groups
+        .iter()
+        .find(|group| group.name == "Section 1 Roof")
+        .unwrap();
+    for &face in &lower_roof.faces {
+        for &vertex in &generated.mesh.indices[face * 3..face * 3 + 3] {
+            let position = generated.mesh.vertices[vertex as usize].position;
+            assert!(
+                position.x.abs() >= 2.0 - 0.001 || position.z.abs() >= 2.0 - 0.001,
+                "lower roof retained a vertex under the upper section: {position:?}"
+            );
+        }
+    }
+
+    let upper_roof = generated
+        .metadata
+        .groups
+        .iter()
+        .find(|group| group.name == "Section 2 Roof")
+        .unwrap();
+    let upper_roof_height = upper_roof
+        .faces
+        .iter()
+        .flat_map(|&face| &generated.mesh.indices[face * 3..face * 3 + 3])
+        .map(|&vertex| generated.mesh.vertices[vertex as usize].position.y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(upper_roof_height > 12.8);
+
+    let columns = generated
+        .metadata
+        .groups
+        .iter()
+        .find(|group| group.name == "Columns")
+        .unwrap();
+    let minimum_column_height = columns
+        .faces
+        .iter()
+        .flat_map(|&face| &generated.mesh.indices[face * 3..face * 3 + 3])
+        .map(|&vertex| generated.mesh.vertices[vertex as usize].position.y)
+        .fold(f32::INFINITY, f32::min);
+    assert!(minimum_column_height >= 6.4 - 0.001);
+}
+
+#[test]
+fn overlapping_vertical_ranges_cannot_share_a_footprint() {
+    let parameters = BuildingParameters {
+        sections: vec![
+            FootprintSection {
+                width: 8.0,
+                depth: 8.0,
+                floors: 2,
+                ..FootprintSection::default()
+            },
+            FootprintSection {
+                width: 4.0,
+                depth: 4.0,
+                start_floor: 1,
+                floors: 2,
+                ..FootprintSection::default()
+            },
+        ],
+        ..BuildingParameters::default()
+    };
+    assert!(validate_building_draft_parameters(&parameters).is_err());
 }
 
 #[test]

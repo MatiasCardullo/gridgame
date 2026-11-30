@@ -103,6 +103,15 @@ struct BlueprintView {
     scale: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum BlueprintTransformTool {
+    #[default]
+    None,
+    Move,
+    Rotate,
+    Resize,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum BlueprintDrag {
     Place {
@@ -364,11 +373,13 @@ pub struct CadSceneState {
     building_parameters: Option<BuildingParameters>,
     building_generator_step: BuildingGeneratorStep,
     building_selected_section: Option<usize>,
+    building_selected_sections: Vec<usize>,
     building_section_clipboard: Option<BuildingSectionClipboard>,
     building_pending_shape: Option<FootprintShape>,
     building_blueprint_drag: Option<BlueprintDrag>,
     building_blueprint_view: Option<BlueprintView>,
     building_autozoom: bool,
+    building_transform_tool: BlueprintTransformTool,
     building_opening_tool: OpeningTool,
     building_selected_floor: u8,
     building_asset_name: String,
@@ -448,11 +459,13 @@ impl Default for CadSceneState {
             building_parameters: None,
             building_generator_step: BuildingGeneratorStep::Footprint,
             building_selected_section: None,
+            building_selected_sections: Vec::new(),
             building_section_clipboard: None,
             building_pending_shape: None,
             building_blueprint_drag: None,
             building_blueprint_view: None,
             building_autozoom: true,
+            building_transform_tool: BlueprintTransformTool::None,
             building_opening_tool: OpeningTool::None,
             building_selected_floor: 0,
             building_asset_name: "custom_building".to_string(),
@@ -2609,11 +2622,17 @@ fn open_building_generator(
         state.building_parameters =
             Some(load_generator_settings(mesh_path)?.unwrap_or_else(BuildingParameters::default));
     }
-    state.building_selected_section = Some(0);
+    let first_section = state
+        .building_parameters
+        .as_ref()
+        .and_then(|parameters| (!parameters.sections.is_empty()).then_some(0));
+    state.building_selected_section = first_section;
+    state.building_selected_sections = first_section.into_iter().collect();
     state.building_generator_step = BuildingGeneratorStep::Footprint;
     state.building_pending_shape = None;
     state.building_blueprint_drag = None;
     state.building_blueprint_view = None;
+    state.building_transform_tool = BlueprintTransformTool::None;
     state.building_opening_tool = OpeningTool::None;
     state.building_selected_floor = 0;
     state.building_asset_name = "custom_building".to_string();

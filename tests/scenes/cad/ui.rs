@@ -157,6 +157,55 @@ fn custom_window_uses_selected_floor_and_configured_dimensions() {
 }
 
 #[test]
+fn blueprint_floor_selection_matches_section_ranges() {
+    let section = FootprintSection {
+        start_floor: 2,
+        floors: 2,
+        ..FootprintSection::default()
+    };
+
+    assert!(!section_contains_blueprint_floor(&section, 1));
+    assert!(section_contains_blueprint_floor(&section, 2));
+    assert!(section_contains_blueprint_floor(&section, 3));
+    assert!(!section_contains_blueprint_floor(&section, 4));
+}
+
+#[test]
+fn moving_a_section_shifts_its_openings_by_the_same_floor_offset() {
+    let opening = FacadeOpening {
+        section_index: 0,
+        edge_index: 0,
+        floor: 1,
+        offset: 1.0,
+        width: 1.0,
+        height: 1.0,
+        sill: 0.5,
+    };
+    let mut parameters = BuildingParameters {
+        sections: vec![FootprintSection {
+            floors: 3,
+            ..FootprintSection::default()
+        }],
+        windows: crate::core::building_generator::WindowSettings {
+            mode: WindowMode::Custom,
+            custom: vec![FacadeOpening {
+                floor: 2,
+                ..opening
+            }],
+            ..crate::core::building_generator::WindowSettings::default()
+        },
+        doors: vec![opening],
+        ..BuildingParameters::default()
+    };
+    parameters.sections[0].start_floor = 2;
+
+    shift_section_openings(&mut parameters, 0, 0, 2, 3);
+
+    assert_eq!(parameters.doors[0].floor, 3);
+    assert_eq!(parameters.windows.custom[0].floor, 4);
+}
+
+#[test]
 fn window_settings_are_clamped_to_section_width_and_floor_height() {
     let mut parameters = BuildingParameters {
         sections: vec![FootprintSection {
@@ -286,6 +335,36 @@ fn generator_step_navigation_uses_the_bottom_right_anchor() {
     let navigation = generator_step_navigation_rect(controls);
     assert_eq!(navigation.x + navigation.w, controls.x + controls.w);
     assert_eq!(navigation.y + navigation.h, controls.y + controls.h - 8.0);
+}
+
+#[test]
+fn shift_selection_toggles_sections_and_keeps_primary_selection_synced() {
+    let mut primary_selection = Some(0);
+    let mut selected_sections = Vec::new();
+
+    toggle_blueprint_section_selection(&mut primary_selection, &mut selected_sections, 1);
+    assert_eq!(selected_sections, vec![0, 1]);
+    assert_eq!(primary_selection, Some(1));
+
+    toggle_blueprint_section_selection(&mut primary_selection, &mut selected_sections, 0);
+    assert_eq!(selected_sections, vec![1]);
+    assert_eq!(primary_selection, Some(1));
+
+    toggle_blueprint_section_selection(&mut primary_selection, &mut selected_sections, 1);
+    assert!(selected_sections.is_empty());
+    assert_eq!(primary_selection, None);
+}
+
+#[test]
+fn blueprint_transform_tools_can_be_selected_and_toggled_off() {
+    let mut active_tool = BlueprintTransformTool::None;
+
+    toggle_blueprint_transform_tool(&mut active_tool, BlueprintTransformTool::Move);
+    assert_eq!(active_tool, BlueprintTransformTool::Move);
+    toggle_blueprint_transform_tool(&mut active_tool, BlueprintTransformTool::Move);
+    assert_eq!(active_tool, BlueprintTransformTool::None);
+    toggle_blueprint_transform_tool(&mut active_tool, BlueprintTransformTool::Resize);
+    assert_eq!(active_tool, BlueprintTransformTool::Resize);
 }
 
 #[test]

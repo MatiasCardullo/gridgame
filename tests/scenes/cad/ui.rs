@@ -338,6 +338,85 @@ fn generator_step_navigation_uses_the_bottom_right_anchor() {
 }
 
 #[test]
+fn adjacent_section_placement_uses_edges_on_the_selected_floor() {
+    let parameters = BuildingParameters {
+        sections: vec![
+            FootprintSection {
+                width: 8.0,
+                depth: 8.0,
+                floors: 6,
+                ..FootprintSection::default()
+            },
+            FootprintSection {
+                x: 6.0,
+                width: 4.0,
+                depth: 4.0,
+                start_floor: 3,
+                floors: 2,
+                ..FootprintSection::default()
+            },
+        ],
+        ..BuildingParameters::default()
+    };
+    let mapping = BlueprintMapping {
+        center: Vec2::ZERO,
+        scale: 10.0,
+    };
+    let shared_edge_point = mapping.to_screen([4.0, 0.0]);
+
+    assert_eq!(
+        nearest_blueprint_perimeter_edge(&parameters, mapping, shared_edge_point, 1.0, 0)
+            .map(|(edge, _)| edge.section_index),
+        Some(0)
+    );
+    assert_eq!(
+        nearest_blueprint_perimeter_edge(&parameters, mapping, shared_edge_point, 1.0, 3),
+        None
+    );
+}
+
+#[test]
+fn adding_a_section_succeeds_when_other_neighbors_are_on_disjoint_floor_ranges() {
+    let mut parameters = BuildingParameters {
+        sections: vec![
+            FootprintSection {
+                width: 8.0,
+                depth: 8.0,
+                floors: 6,
+                ..FootprintSection::default()
+            },
+            FootprintSection {
+                x: 6.0,
+                width: 4.0,
+                depth: 4.0,
+                floors: 3,
+                ..FootprintSection::default()
+            },
+            FootprintSection {
+                x: 6.0,
+                width: 4.0,
+                depth: 4.0,
+                start_floor: 3,
+                floors: 3,
+                ..FootprintSection::default()
+            },
+        ],
+        ..BuildingParameters::default()
+    };
+    let source = perimeter_edges_for_floor(&parameters, 0)
+        .unwrap()
+        .into_iter()
+        .find(|edge| edge.section_index == 0 && edge.edge_index == 3)
+        .unwrap();
+    let (mut attached, _, _, _, _) =
+        create_attached_section(FootprintShape::Rectangle, source).unwrap();
+    attached.start_floor = 0;
+
+    assert!(try_add_blueprint_section(&mut parameters, attached).is_ok());
+    assert_eq!(parameters.sections.len(), 4);
+}
+
+#[test]
 fn shift_selection_toggles_sections_and_keeps_primary_selection_synced() {
     let mut primary_selection = Some(0);
     let mut selected_sections = Vec::new();
@@ -506,6 +585,36 @@ fn resizing_a_rectangle_snaps_its_edge_to_a_nearby_section() {
     assert!((parameters.sections[0].width - 4.25).abs() < 0.001);
     assert!((parameters.sections[0].x - 0.125).abs() < 0.001);
     assert!(perimeter_edges(&parameters).is_ok());
+}
+
+#[test]
+fn blueprint_snap_ignores_sections_on_other_floor_ranges() {
+    let mut parameters = BuildingParameters {
+        sections: vec![
+            FootprintSection {
+                floors: 2,
+                ..FootprintSection::default()
+            },
+            FootprintSection {
+                x: 4.5,
+                start_floor: 3,
+                floors: 1,
+                ..FootprintSection::default()
+            },
+        ],
+        ..BuildingParameters::default()
+    };
+
+    assert!(!snap_section_to_nearest_shared_edge(
+        &mut parameters,
+        1,
+        1.0
+    ));
+    assert_eq!(parameters.sections[1].x, 4.5);
+
+    parameters.sections[1].start_floor = 1;
+    assert!(snap_section_to_nearest_shared_edge(&mut parameters, 1, 1.0));
+    assert_eq!(parameters.sections[1].x, 4.0);
 }
 
 #[test]

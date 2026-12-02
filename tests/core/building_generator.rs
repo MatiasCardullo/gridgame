@@ -754,6 +754,43 @@ fn vertically_separated_sections_can_share_a_footprint() {
 }
 
 #[test]
+fn sections_sharing_an_edge_on_different_floor_ranges_are_not_counted_as_three_neighbors() {
+    let parameters = BuildingParameters {
+        sections: vec![
+            FootprintSection {
+                width: 8.0,
+                depth: 8.0,
+                floors: 6,
+                ..FootprintSection::default()
+            },
+            FootprintSection {
+                x: 6.0,
+                width: 4.0,
+                depth: 4.0,
+                floors: 3,
+                ..FootprintSection::default()
+            },
+            FootprintSection {
+                x: 6.0,
+                width: 4.0,
+                depth: 4.0,
+                start_floor: 3,
+                floors: 3,
+                ..FootprintSection::default()
+            },
+        ],
+        windows: WindowSettings {
+            mode: WindowMode::None,
+            ..WindowSettings::default()
+        },
+        ..BuildingParameters::default()
+    };
+
+    assert!(validate_building_draft_parameters(&parameters).is_ok());
+    assert!(perimeter_edges(&parameters).is_ok());
+}
+
+#[test]
 fn overlapping_vertical_ranges_cannot_share_a_footprint() {
     let parameters = BuildingParameters {
         sections: vec![

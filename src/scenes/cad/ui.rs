@@ -629,7 +629,7 @@ fn draw_blueprint_rulers(
 }
 
 fn preview_window_openings(parameters: &BuildingParameters) -> Vec<FacadeOpening> {
-    let Ok(exterior_edges) = perimeter_edges(parameters) else {
+    let Ok(floor_perimeters) = perimeter_edges_by_floor(parameters) else {
         return Vec::new();
     };
     let section_edges = blueprint_section_edges(parameters);
@@ -641,6 +641,9 @@ fn preview_window_openings(parameters: &BuildingParameters) -> Vec<FacadeOpening
             .iter()
             .copied()
             .filter(|opening| {
+                let Some(exterior_edges) = floor_perimeters.get(usize::from(opening.floor)) else {
+                    return false;
+                };
                 section_edges.iter().any(|edge| {
                     edge.section_index == opening.section_index
                         && edge.edge_index == opening.edge_index
@@ -659,15 +662,16 @@ fn preview_window_openings(parameters: &BuildingParameters) -> Vec<FacadeOpening
             let mut openings = Vec::new();
             let width = parameters.windows.width;
             for edge in section_edges.iter().copied() {
-                let exterior_segments = exterior_edges
-                    .iter()
-                    .filter(|exterior| {
-                        exterior.section_index == edge.section_index
-                            && exterior.edge_index == edge.edge_index
-                    })
-                    .collect::<Vec<_>>();
                 let section = &parameters.sections[edge.section_index];
                 for floor in section.start_floor..section.start_floor + section.floors {
+                    let exterior_edges = &floor_perimeters[usize::from(floor)];
+                    let exterior_segments = exterior_edges
+                        .iter()
+                        .filter(|exterior| {
+                            exterior.section_index == edge.section_index
+                                && exterior.edge_index == edge.edge_index
+                        })
+                        .collect::<Vec<_>>();
                     if exterior_segments.is_empty()
                         && !roof_exposed_window_supported(
                             parameters,
@@ -730,6 +734,14 @@ fn preview_window_openings(parameters: &BuildingParameters) -> Vec<FacadeOpening
 fn section_contains_blueprint_floor(section: &FootprintSection, floor: u8) -> bool {
     floor >= section.start_floor
         && u16::from(floor) < u16::from(section.start_floor) + u16::from(section.floors)
+}
+
+fn blueprint_section_floor_ranges_overlap(
+    left: &FootprintSection,
+    right: &FootprintSection,
+) -> bool {
+    u16::from(left.start_floor) < u16::from(right.start_floor) + u16::from(right.floors)
+        && u16::from(right.start_floor) < u16::from(left.start_floor) + u16::from(left.floors)
 }
 
 fn selected_blueprint_sections(
@@ -1054,17 +1066,10 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
         ),
         "Floor +",
     ) {
-        let highest_floor = parameters
-            .sections
-            .iter()
-            .map(|section| section.start_floor + section.floors)
-            .max()
-            .unwrap_or(1)
-            .saturating_sub(1);
         state.building_selected_floor = state
             .building_selected_floor
             .saturating_add(1)
-            .min(highest_floor);
+            .min(MAX_BLUEPRINT_FLOORS.saturating_sub(1));
     }
 
     if let Some(drag) = state.building_blueprint_drag
@@ -1135,8 +1140,14 @@ fn draw_blueprint_canvas(ctx: &FrameContext, canvas: Rect, state: &mut CadSceneS
                     "A building can have at most {MAX_BLUEPRINT_SECTIONS} sections"
                 ));
             } else {
-                let source = nearest_blueprint_perimeter_edge(parameters, mapping, ctx.mouse, 14.0)
-                    .map(|(edge, _)| edge);
+                let source = nearest_blueprint_perimeter_edge(
+                    parameters,
+                    mapping,
+                    ctx.mouse,
+                    14.0,
+                    state.building_selected_floor,
+                )
+                .map(|(edge, _)| edge);
                 let placement = if let Some(source) = source {
                     match create_attached_section(shape, source) {
                         Ok((mut section, edge_index, width_unit, depth_unit, resize_depth)) => {
@@ -1714,7 +1725,9 @@ fn snap_section_to_nearest_shared_edge(
     let moving_points = footprint_section_points(&moving_section);
     let mut best: Option<(f32, [f32; 2])> = None;
     for (other_index, other_section) in parameters.sections.iter().enumerate() {
-        if other_index == moving_index {
+        if other_index == moving_index
+            || !blueprint_section_floor_ranges_overlap(&moving_section, other_section)
+        {
             continue;
         }
         let other_points = footprint_section_points(other_section);
@@ -2047,7 +2060,9 @@ fn snap_resized_rectangle_to_adjacent_edge(
     let mut best: Option<(f32, f32)> = None;
 
     for (other_index, other_section) in parameters.sections.iter().enumerate() {
-        if other_index == section_index {
+        if other_index == section_index
+            || !blueprint_section_floor_ranges_overlap(section, other_section)
+        {
             continue;
         }
         let other_points = footprint_section_points(other_section)
@@ -2110,7 +2125,7 @@ fn nearest_blueprint_edge(
     tool: OpeningTool,
     floor: u8,
 ) -> Option<FacadeOpening> {
-    let exterior_edges = perimeter_edges(parameters).ok()?;
+    let exterior_edges = perimeter_edges_for_floor(parameters, floor).ok()?;
     let all_edges = blueprint_section_edges(parameters);
     let (edge, along) = all_edges
         .iter()
@@ -2174,8 +2189,9 @@ fn nearest_blueprint_perimeter_edge(
     mapping: BlueprintMapping,
     point: Vec2,
     tolerance: f32,
+    floor: u8,
 ) -> Option<(PerimeterEdge, f32)> {
-    perimeter_edges(parameters)
+    perimeter_edges_for_floor(parameters, floor)
         .ok()?
         .into_iter()
         .filter_map(|edge| {
@@ -2567,7 +2583,10 @@ fn draw_building_controls(
     let footprint_step = state.building_generator_step == BuildingGeneratorStep::Footprint;
     if footprint_step {
         draw_text(
-            "Select shape, then drag to draw",
+            &format!(
+                "Select shape, then draw on Plan {}",
+                state.building_selected_floor + 1
+            ),
             controls.x,
             y + 16.0,
             ctx.font_sm,

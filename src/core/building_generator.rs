@@ -411,10 +411,10 @@ fn validate_building_parameters_internal(
         return Err("Window dimensions do not fit within the selected floor".to_string());
     }
 
-    let edges = perimeter_edges(parameters)?;
+    let floor_perimeters = perimeter_edges_by_floor(parameters)?;
     let all_edges = all_section_edges(parameters);
     if require_complete_door_coverage {
-        validate_door_coverage(parameters, &edges)?;
+        validate_door_coverage(parameters, &floor_perimeters[0])?;
     }
     let regular_window_count = if parameters.windows.mode == WindowMode::Regular {
         all_edges
@@ -426,14 +426,15 @@ fn validate_building_parameters_internal(
                     parameters.windows.spacing,
                 )
                 .len();
-                let is_exterior = edges.iter().any(|exterior| {
-                    exterior.section_index == edge.section_index
-                        && exterior.edge_index == edge.edge_index
-                });
                 (parameters.sections[edge.section_index].start_floor
                     ..parameters.sections[edge.section_index].start_floor
                         + parameters.sections[edge.section_index].floors)
                     .filter(|&floor| {
+                        let is_exterior =
+                            floor_perimeters[usize::from(floor)].iter().any(|exterior| {
+                                exterior.section_index == edge.section_index
+                                    && exterior.edge_index == edge.edge_index
+                            });
                         is_exterior
                             || roof_exposed_window_supported(
                                 parameters,
@@ -489,7 +490,8 @@ fn validate_building_parameters_internal(
                 opening.section_index + 1
             ));
         }
-        let is_exterior_edge = opening_overlaps_perimeter(opening, &edges);
+        let is_exterior_edge =
+            opening_overlaps_perimeter(opening, &floor_perimeters[usize::from(opening.floor)]);
         if is_window
             && !is_exterior_edge
             && !roof_exposed_window_supported(
@@ -568,7 +570,7 @@ fn opening_overlaps_perimeter(opening: &FacadeOpening, perimeter: &[PerimeterEdg
 
 /// Verifies that every connected group of sections has an exterior ground-floor door.
 pub fn validate_building_door_coverage(parameters: &BuildingParameters) -> Result<(), String> {
-    let edges = perimeter_edges(parameters)?;
+    let edges = perimeter_edges_for_floor(parameters, 0)?;
     validate_door_coverage(parameters, &edges)
 }
 
@@ -730,14 +732,88 @@ pub fn perimeter_edges(parameters: &BuildingParameters) -> Result<Vec<PerimeterE
     let edges = split_section_edges(parameters);
     let mut perimeter = Vec::new();
     for edge in &edges {
+        let section = &parameters.sections[edge.section_index];
         let matching = edges
             .iter()
             .filter(|other| {
                 other.section_index != edge.section_index
                     && section_floor_ranges_overlap(
                         &parameters.sections[other.section_index],
-                        &parameters.sections[edge.section_index],
+                        section,
                     )
+                    && same_edge(
+                        Vec2::from_array(edge.start),
+                        Vec2::from_array(edge.end),
+                        Vec2::from_array(other.start),
+                        Vec2::from_array(other.end),
+                    )
+            })
+            .collect::<Vec<_>>();
+        for floor in u16::from(section.start_floor)..section_floor_end(section) {
+            let matching_on_floor = matching
+                .iter()
+                .filter(|other| {
+                    let other_section = &parameters.sections[other.section_index];
+                    u16::from(other_section.start_floor) <= floor
+                        && section_floor_end(other_section) > floor
+                })
+                .count();
+            if matching_on_floor > 1 {
+                return Err("Three or more footprint sections share the same edge".to_string());
+            }
+        }
+        if matching.is_empty() {
+            perimeter.push(*edge);
+        }
+    }
+    perimeter.sort_by(|left, right| {
+        (left.section_index, left.edge_index)
+            .cmp(&(right.section_index, right.edge_index))
+            .then_with(|| left.edge_offset.total_cmp(&right.edge_offset))
+    });
+    Ok(perimeter)
+}
+
+/// Computes exterior perimeter edges on a single floor plan.
+pub fn perimeter_edges_for_floor(
+    parameters: &BuildingParameters,
+    floor: u8,
+) -> Result<Vec<PerimeterEdge>, String> {
+    if floor >= MAX_FLOORS {
+        return Ok(Vec::new());
+    }
+    validate_section_layout(&parameters.sections)?;
+    let edges = split_section_edges(parameters);
+    perimeter_edges_for_floor_with_edges(parameters, &edges, floor)
+}
+
+/// Computes exterior perimeter edges for every supported floor plan.
+pub fn perimeter_edges_by_floor(
+    parameters: &BuildingParameters,
+) -> Result<Vec<Vec<PerimeterEdge>>, String> {
+    validate_section_layout(&parameters.sections)?;
+    let edges = split_section_edges(parameters);
+    (0..MAX_FLOORS)
+        .map(|floor| perimeter_edges_for_floor_with_edges(parameters, &edges, floor))
+        .collect()
+}
+
+fn perimeter_edges_for_floor_with_edges(
+    parameters: &BuildingParameters,
+    edges: &[PerimeterEdge],
+    floor: u8,
+) -> Result<Vec<PerimeterEdge>, String> {
+    let mut perimeter = Vec::new();
+    for edge in edges {
+        let section = &parameters.sections[edge.section_index];
+        if !section_contains_floor(section, floor) {
+            continue;
+        }
+        let matching = edges
+            .iter()
+            .filter(|other| {
+                other.section_index != edge.section_index
+                    && section_contains_floor(&parameters.sections[other.section_index], floor)
                     && same_edge(
                         Vec2::from_array(edge.start),
                         Vec2::from_array(edge.end),

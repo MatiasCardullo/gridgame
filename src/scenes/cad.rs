@@ -7,8 +7,9 @@ use crate::core::building_generator::{
     BuildingParameters, ColumnStyle, FacadeOpening, FootprintSection, FootprintShape,
     PerimeterEdge, RoofType, WindowMode, footprint_section_points, generate_building,
     load_generator_settings, maximum_window_gap, maximum_window_width, perimeter_edges,
-    regular_window_offsets, roof_access_door_supported, roof_exposed_window_supported,
-    save_generated_building_asset, save_generator_settings, validate_building_door_coverage,
+    perimeter_edges_by_floor, perimeter_edges_for_floor, regular_window_offsets,
+    roof_access_door_supported, roof_exposed_window_supported, save_generated_building_asset,
+    save_generator_settings, validate_building_door_coverage,
 };
 use crate::core::object_assets::{
     BUILDING_PREVIEW_CELL_GUIDE_RADIUS, BUILDING_PREVIEW_CELL_RADIUS, EditableMesh,
